@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { AuthChangeEvent, Session, SupabaseClient } from "@supabase/supabase-js";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import AgentControlPanel from "@/components/AgentControlPanel";
@@ -117,12 +117,12 @@ export default function Home() {
     try {
       const client = getSupabaseBrowserClient();
       setSupabase(client);
-      void client.auth.getSession().then(({ data, error }) => {
-        if (error) setAuthError(error.message);
-        setSession(data.session);
+      void client.auth.getSession().then((result: { data: { session: Session | null }; error: unknown }) => {
+        if (result.error) setAuthError(result.error instanceof Error ? result.error.message : "Oturum bilgisi alınamadı.");
+        setSession(result.data.session);
         setAuthReady(true);
       });
-      const { data: listener } = client.auth.onAuthStateChange((_event, newSession) => {
+      const { data: listener } = client.auth.onAuthStateChange((_event: AuthChangeEvent, newSession: Session | null) => {
         setSession(newSession);
         setAuthReady(true);
       });
