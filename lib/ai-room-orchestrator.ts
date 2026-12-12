@@ -284,10 +284,16 @@ async function requestModel(
     };
   } else if (provider.protocol === "responses") {
     headers.Authorization = `Bearer ${key}`;
+    const imageParts = attachments
+      .filter((item) => item.kind === "image" && item.data)
+      .map((item) => ({ type: "input_image", image_url: `data:${item.mimeType};base64,${item.data}` }));
+    const input = imageParts.length
+      ? [{ role: "user", content: [{ type: "input_text", text }, ...imageParts] }]
+      : text;
     body = {
       model,
       instructions: system + "\n" + reasoningInstruction(reasoning),
-      input: text,
+      input,
       max_output_tokens: maxOutputTokens
     };
   } else {
@@ -417,7 +423,7 @@ async function synthesizeAnswer(
   reasoning: ReasoningLevel,
   onEvent?: (event: RoomEvent) => void
 ) {
-  const candidate = getCandidates("ULTRON").slice(0, 1)[0];
+  const candidates = getCandidates("ULTRON").slice(0, 2);
   const [ultron, planner, coder, reviewer, tester] = runs;
   const prompt = [
     "KULLANICI İSTEĞİ:", message,
@@ -426,11 +432,25 @@ async function synthesizeAnswer(
     "", "CODER:", coder?.output || coder?.error || "Yok.",
     "", "REVIEWER:", reviewer?.output || reviewer?.error || "Yok.",
     "", "TESTER:", tester?.output || tester?.error || "Yok.",
-    "", "Bu çıktıları tek, tutarlı ve kullanıcıya dönük Türkçe cevaba dönüştür. Gerçekleştirilmemiş işlemleri yapılmış gibi gösterme. Çelişkiyi kanıta göre çöz; kanıt yoksa belirsizliği açıkla."
+    "", "KARAR KURALLARI:",
+    "- Reviewer KARAR: DÜZELTME GEREKİYOR dediyse çözümü onaylanmış gibi sunma; tespit edilen engeli ve gereken düzeltmeyi açıkça yaz.",
+    "- Tester herhangi bir testi çalıştırmadıysa test başarılı demek yasak; test planını ve çalıştırılmama durumunu belirt.",
+    "- Bir ajan hata verdiyse onun çıktısını varmış gibi uydurma.",
+    "- Gerçekleştirilmemiş dosya, commit, test, hesap veya yayın işlemlerini yapılmış gibi anlatma.",
+    "Bu çıktıları tek, tutarlı ve kullanıcıya dönük Türkçe cevaba dönüştür. Çelişkiyi kanıta göre çöz; kanıt yoksa belirsizliği açıkla."
   ].join("\n");
 
   emit(onEvent, { type: "phase", phase: "ULTRON sonuçları birleştiriyor" });
-  if (candidate) {
+  for (const candidate of candidates) {
+    emit(onEvent, {
+      type: "provider",
+      agent: "ULTRON",
+      provider: candidate.provider.id,
+      providerLabel: candidate.provider.label,
+      model: modelFor(candidate.provider),
+      status: "running",
+      detail: "Nihai cevap sentezi deneniyor."
+    });
     try {
       const result = await requestModel(
         candidate,
@@ -440,8 +460,17 @@ async function synthesizeAnswer(
         reasoning
       );
       return { reply: result.output, provider: candidate.provider.id, model: result.model };
-    } catch {
-      emit(onEvent, { type: "phase", phase: "Otomatik sentez başarısız; doğrulanmış çıktılar birleştiriliyor" });
+    } catch (error) {
+      emit(onEvent, {
+        type: "provider",
+        agent: "ULTRON",
+        provider: candidate.provider.id,
+        providerLabel: candidate.provider.label,
+        model: modelFor(candidate.provider),
+        status: "failed",
+        detail: safeError(error)
+      });
+      emit(onEvent, { type: "phase", phase: "Nihai cevap sağlayıcısı yanıt vermedi; yedek deneniyor" });
     }
   }
 

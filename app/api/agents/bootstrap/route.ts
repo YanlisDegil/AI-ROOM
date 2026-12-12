@@ -6,9 +6,6 @@ export const runtime="nodejs";
 export const dynamic="force-dynamic";
 export const maxDuration=30;
 
-function getClientIp(request:Request) {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()||"unknown";
-}
 
 export async function POST(request:Request) {
   const origin=request.headers.get("origin");
@@ -20,7 +17,7 @@ export async function POST(request:Request) {
     const supabase=await getSupabaseServerClient();
     const {data,error}=await supabase.auth.getUser();
     if(error||!data.user)return Response.json({error:"Giriş gerekli."},{status:401});
-    const allowed=await consumeRoomRateLimit(supabase,getClientIp(request),data.user.id);
+    const allowed=await consumeRoomRateLimit(supabase);
     if(!allowed)return Response.json({error:"Bağlantı testi için istek sınırına ulaşıldı."},{status:429});
     const results=await runProviderBootstrap();
     return Response.json({results},{headers:{"Cache-Control":"no-store, max-age=0"}});

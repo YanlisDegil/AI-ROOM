@@ -10,9 +10,6 @@ export const maxDuration=60;
 function json(data:unknown,status=200) {
   return Response.json(data,{status,headers:{"Cache-Control":"no-store, max-age=0"}});
 }
-function getClientIp(request:Request) {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()||request.headers.get("x-real-ip")||"unknown";
-}
 function isUuid(value:string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
@@ -78,7 +75,7 @@ export async function POST(request:Request) {
 
   let history:Array<{role:"user"|"assistant";text:string}>=[];
   try {
-    const allowed=await consumeRoomRateLimit(auth.supabase,getClientIp(request),auth.user.id);
+    const allowed=await consumeRoomRateLimit(auth.supabase);
     if(!allowed)return json({error:"İstek sınırına ulaşıldı. Bir dakika sonra tekrar dene."},429);
     await ensureRoomSession(auth.supabase,sessionId,auth.user.id);
     history=await loadRoomHistory(auth.supabase,sessionId,auth.user.id);

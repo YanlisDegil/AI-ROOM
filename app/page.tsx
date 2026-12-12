@@ -118,8 +118,15 @@ export default function Home() {
       const client = getSupabaseBrowserClient();
       setSupabase(client);
       void client.auth.getSession().then((result: { data: { session: Session | null }; error: unknown }) => {
-        if (result.error) setAuthError(result.error instanceof Error ? result.error.message : "Oturum bilgisi alınamadı.");
+        if (result.error) {
+          setAuthError(result.error instanceof Error ? `Supabase oturumu okunamadı: ${result.error.message}` : "Supabase oturumu okunamadı.");
+        }
         setSession(result.data.session);
+        setAuthReady(true);
+      }).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : "Bilinmeyen bağlantı hatası.";
+        setAuthConfigured(true);
+        setAuthError(`Supabase sunucusuna bağlanılamadı: ${detail}`);
         setAuthReady(true);
       });
       const { data: listener } = client.auth.onAuthStateChange((_event: AuthChangeEvent, newSession: Session | null) => {
@@ -128,8 +135,10 @@ export default function Home() {
       });
       return () => listener.subscription.unsubscribe();
     } catch (error) {
-      setAuthConfigured(false);
-      setAuthError(error instanceof Error ? error.message : "Supabase Auth yapılandırılmamış.");
+      const hasUrl = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL);
+      const hasKey = Boolean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+      setAuthConfigured(hasUrl && hasKey);
+      setAuthError(error instanceof Error ? error.message : "Supabase istemcisi başlatılamadı.");
       setAuthReady(true);
     }
   }, []);
@@ -271,25 +280,32 @@ export default function Home() {
   function chooseFiles(fileList: FileList | null) {
     if (!fileList) return;
     const selected = Array.from(fileList);
+    const supportedImages = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+    const codeExtensions = ["txt", "md", "json", "csv", "js", "jsx", "ts", "tsx", "py", "html", "css", "sql", "xml", "yaml", "yml", "log", "sh"];
     const allowed = selected.filter((file) => {
       const ext = file.name.toLowerCase().split(".").pop() || "";
-      return file.type.startsWith("image/") ||
-        file.type === "application/pdf" ||
-        ["txt", "md", "json", "csv", "js", "jsx", "ts", "tsx", "py", "html", "css", "sql", "xml", "yaml", "yml", "log", "sh"].includes(ext);
+      return supportedImages.includes(file.type) || file.type === "application/pdf" || codeExtensions.includes(ext);
     });
-    const rejected = selected.filter((file) => !allowed.includes(file));
-    if (rejected.length) setFileError("Bazı dosyalar desteklenmiyor. Görsel, PDF, metin veya kod dosyası ekleyebilirsin.");
-    const total = [...attachments, ...allowed].reduce((sum, file) => sum + file.size, 0);
-    if (total > 3 * 1024 * 1024) {
-      setFileError("Eklerin toplam boyutu 3 MB sınırını aşamaz.");
-      return;
-    }
-    if (allowed.some((file) => file.size > 2 * 1024 * 1024)) {
+    const rejectedCount = selected.length - allowed.length;
+    const combined = [...attachments, ...allowed];
+    if (combined.some((file) => file.size > 2 * 1024 * 1024)) {
       setFileError("Tek dosya en fazla 2 MB olabilir.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
-    setAttachments((current) => [...current, ...allowed].slice(0, 5));
-    if (allowed.length) setFileError("");
+    if (combined.reduce((sum, file) => sum + file.size, 0) > 3 * 1024 * 1024) {
+      setFileError("Eklerin toplam boyutu 3 MB sınırını aşamaz.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    if (combined.length > 5) {
+      setFileError("Bir mesaja en fazla 5 dosya ekleyebilirsin.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    setAttachments(combined);
+    setFileError(rejectedCount ? "Desteklenmeyen dosyalar atlandı. PNG/JPG/WebP/GIF, PDF, metin veya kod dosyası ekleyebilirsin." : "");
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   function updateAgentRun(run: AgentRun) {
@@ -457,14 +473,13 @@ export default function Home() {
           <div className="auth-kicker">GÜVENLİ ÇALIŞMA ALANI</div>
           <h1>{authMode === "signin" ? "Komuta odasına giriş" : "Hesabını oluştur"}</h1>
           <p>Eski sohbetlerin, dosya geçmişin ve çalışma odaların hesabınla eşleştirilir.</p>
-          {!authConfigured && <div className="auth-error">Supabase Auth anahtarları Vercel'de henüz ayarlanmamış.</div>}
+          {authError && <div className="auth-error" role="alert" aria-live="polite">{authError}</div>}
           <form onSubmit={submitAuth} className="auth-form">
             <label>E-posta<input type="email" autoComplete="email" required value={authEmail} onChange={(e)=>setAuthEmail(e.target.value)} placeholder="ornek@mail.com" /></label>
             <label>Parola<input type="password" autoComplete={authMode==="signin"?"current-password":"new-password"} minLength={8} required value={authPassword} onChange={(e)=>setAuthPassword(e.target.value)} placeholder="En az 8 karakter" /></label>
             <button className="primary-button auth-submit" disabled={authBusy || !authConfigured}>{authBusy ? "İşleniyor..." : authMode==="signin" ? "Giriş yap" : "Hesap oluştur"}</button>
           </form>
-          {authError && <div className="auth-error">{authError}</div>}
-          {authMessage && <div className="auth-success">{authMessage}</div>}
+          {authMessage && <div className="auth-success" role="status">{authMessage}</div>}
           <button className="auth-switch" onClick={()=>{setAuthMode(authMode==="signin"?"signup":"signin");setAuthError("");setAuthMessage("");}} type="button">
             {authMode==="signin" ? "İlk kez mi geliyorsun? Hesap oluştur" : "Zaten hesabın var mı? Giriş yap"}
           </button>
@@ -655,7 +670,7 @@ export default function Home() {
           </section>
         )}
 
-        {activeSection === "Live View" && <LiveView agents={liveAgents} phase={phase} elapsed={formatElapsed(elapsed)} />}
+        {activeSection === "Live View" && <LiveView agents={liveAgents} phase={phase} elapsed={sending ? formatElapsed(elapsed) : "00:00"} active={sending} />}
 
         {activeSection === "Agents" && (
           <div className="agent-page">

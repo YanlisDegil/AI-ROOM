@@ -15,11 +15,11 @@ const initial:LiveAgent[]=[
 ];
 function stateText(s:LiveAgent["status"]){return s==="queued"?"SIRADA":s==="running"?"ÇALIŞIYOR":s==="completed"?"TAMAMLANDI":s==="failed"?"HATA":s==="skipped"?"ATLANDI":"BEKLEMEDE";}
 
-export default function LiveView({agents=initial,phase="ULTRON görevi bekliyor",elapsed="00:00"}:{agents?:LiveAgent[];phase?:string;elapsed?:string}) {
+export default function LiveView({agents=initial,phase="ULTRON görevi bekliyor",elapsed="00:00",active=false}:{agents?:LiveAgent[];phase?:string;elapsed?:string;active?:boolean}) {
   const byId=new Map(agents.map(a=>[a.id,a]));
   const positions=[{id:"Planner",x:"23%",y:"40%"},{id:"Coder",x:"77%",y:"40%"},{id:"Reviewer",x:"32%",y:"75%"},{id:"Tester",x:"69%",y:"75%"}];
   return <section className="live-view">
-    <div className="live-view-heading"><div><div className="eyebrow">ULTRON COMMAND CENTER / LIVE FEED</div><h2>Canlı Görünüm</h2><p>Ajanların o anki görevi, sağlayıcısı ve durum geçişleri.</p></div><div className="live-clock"><span className="live-pulse"/> CANLI <b>{elapsed}</b></div></div>
+    <div className="live-view-heading"><div><div className="eyebrow">ULTRON COMMAND CENTER / LIVE FEED</div><h2>Canlı Görünüm</h2><p>Ajanların o anki görevi, sağlayıcısı ve durum geçişleri.</p></div><div className="live-clock"><span className={`live-pulse ${active?"active":"inactive"}`}/>{active?"CANLI":"BEKLEMEDE"} <b>{elapsed}</b></div></div>
     <div className="live-scene-shell">
       <div className="scene-topline"><span><i className="scene-dot"/> KOMUTA ODASI / SEKTÖR 01</span><span>{phase}</span></div>
       <div className="live-scene">
