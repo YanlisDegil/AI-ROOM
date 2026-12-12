@@ -93,10 +93,10 @@ const providers: ProviderConfig[] = [
 ];
 
 const rolePriority: Record<AgentId, ProviderId[]> = {
-  Planner: ["gemini", "deepseek", "groq", "openrouter", "openai", "ollama"],
-  Coder: ["deepseek", "groq", "gemini", "openrouter", "openai", "ollama"],
-  Reviewer: ["gemini", "deepseek", "groq", "openrouter", "openai", "ollama"],
-  Tester: ["groq", "deepseek", "gemini", "openrouter", "ollama", "openai"]
+  Planner: ["gemini", "groq", "openrouter", "deepseek", "openai", "ollama"],
+  Coder: ["groq", "deepseek", "openrouter", "gemini", "openai", "ollama"],
+  Reviewer: ["gemini", "groq", "openrouter", "deepseek", "openai", "ollama"],
+  Tester: ["groq", "gemini", "openrouter", "deepseek", "ollama", "openai"]
 };
 
 export const ROOM_INTRO = `
@@ -227,7 +227,7 @@ async function requestModel(candidate: Candidate, system: string, prompt: string
     headers,
     body: JSON.stringify(body),
     cache: "no-store",
-    signal: AbortSignal.timeout(6500)
+    signal: AbortSignal.timeout(4000)
   });
   const data = await response.json().catch(() => null);
 
@@ -260,7 +260,7 @@ async function runAgent(agent: AgentId, prompt: string): Promise<AgentRun> {
   const started = Date.now();
   const candidates = getCandidates(agent);
   const tried: string[] = [];
-  const maxAttempts = 2;
+  const maxAttempts = 3;
   let lastError = "Bu rol için yapılandırılmış bir API anahtarı bulunamadı.";
 
   for (const candidate of candidates.slice(0, maxAttempts)) {
