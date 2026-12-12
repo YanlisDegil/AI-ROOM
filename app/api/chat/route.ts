@@ -68,7 +68,7 @@ export async function POST(request: Request) {
 
     let memorySaved = true;
     try {
-      await saveAgentRuns(sessionId, requestId, result.agents);
+      await saveAgentRuns(sessionId, requestId, result.agentOutputs);
       await saveRoomMessage(sessionId, "assistant", result.reply);
     } catch {
       memorySaved = false;
@@ -90,5 +90,20 @@ export async function POST(request: Request) {
       },
       configurationError ? 503 : 502
     );
+  }
+}
+
+
+export async function GET(request: Request) {
+  const sessionId = new URL(request.url).searchParams.get("sessionId") || "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) {
+    return json({ error: "Geçersiz sohbet oturumu." }, 400);
+  }
+  try {
+    await ensureRoomSession(sessionId);
+    const messages = await loadRoomHistory(sessionId);
+    return json({ messages });
+  } catch {
+    return json({ error: "Sohbet geçmişi yüklenemedi. Ortak hafıza yapılandırmasını kontrol et." }, 503);
   }
 }
