@@ -74,9 +74,10 @@ export default function Home() {
               key={item.name}
               onClick={() => setActiveSection(item.name)}
               type="button"
+              aria-current={activeSection === item.name ? "page" : undefined}
             >
-              <span className="nav-icon">{item.icon}</span>
-              {item.name}
+              <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+              <span className="nav-text">{item.name}</span>
             </button>
           ))}
         </nav>
@@ -89,7 +90,8 @@ export default function Home() {
         </div>
       </aside>
 
-      <main className="main-area">
+      <a className="skip-link" href="#main-content">Ana içeriğe geç</a>
+      <main className="main-area" id="main-content">
         <header className="topbar">
           <div>
             <div className="eyebrow">AI ROOM / WORKSPACE</div>
