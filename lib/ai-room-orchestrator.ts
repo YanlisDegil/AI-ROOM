@@ -250,9 +250,9 @@ async function requestModel(candidate: Candidate, system: string, prompt: string
 
 function safeError(error: unknown): string {
   if (!(error instanceof Error)) return "Bilinmeyen sağlayıcı hatası.";
-  const match = error.message.match(/^([a-z]+) HTTP (\d{3})/i);
+  const match = error.message.match(/^([a-z]+) HTTP ([0-9]{3})/i);
   return match
-    ? \`\${match[1]} HTTP \${match[2]}\`
+    ? match[1] + " HTTP " + match[2]
     : "Sağlayıcı yanıt vermedi veya zaman aşımına uğradı.";
 }
 
