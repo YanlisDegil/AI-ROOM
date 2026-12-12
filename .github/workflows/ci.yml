@@ -8,8 +8,7 @@ on:
     branches:
       - main
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ai-room-validation-${{ github.ref }}
@@ -20,6 +19,8 @@ jobs:
     name: Typecheck, build and full dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,3 +43,52 @@ jobs:
         run: npm run build
       - name: Audit all dependencies
         run: npm audit --audit-level=high
+
+  pin-dependencies:
+    name: Pin resolved dependencies after validation
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/shared-memory-orchestrator'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download verified lockfile
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-room-package-lock
+          path: dependency-lock
+      - name: Pin direct dependency versions and validate lockfile
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const lock = JSON.parse(fs.readFileSync("dependency-lock/package-lock.json", "utf8"));
+          for (const section of ["dependencies", "devDependencies"]) {
+            for (const name of Object.keys(pkg[section] || {})) {
+              const resolved = lock.packages?.[`node_modules/${name}`]?.version;
+              if (!resolved) throw new Error(`No resolved lock entry for ${name}`);
+              pkg[section][name] = resolved;
+            }
+          }
+          lock.packages[""].dependencies = pkg.dependencies || {};
+          lock.packages[""].devDependencies = pkg.devDependencies || {};
+          fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+          NODE
+          npm ci --ignore-scripts --no-audit
+      - name: Commit lockfile if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(deps): pin validated dependency graph"
+            git push origin HEAD:${{ github.ref_name }}
+          fi
