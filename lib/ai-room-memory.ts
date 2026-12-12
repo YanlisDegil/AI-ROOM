@@ -35,7 +35,7 @@ export async function ensureRoomSession(sessionId: string) {
     headers: headers(key, { Prefer: "resolution=merge-duplicates,return=minimal" }),
     body: JSON.stringify({ id: sessionId }),
     cache: "no-store",
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(2000)
   });
   if (!response.ok) throw new Error("Ortak hafıza oturumu oluşturulamadı.");
 }
@@ -52,7 +52,7 @@ export async function loadRoomHistory(sessionId: string): Promise<StoredMessage[
   const response = await fetch(`${url}/rest/v1/ai_room_messages?${query.toString()}`, {
     headers: headers(key),
     cache: "no-store",
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(2000)
   });
   if (!response.ok) throw new Error("Ortak hafıza okunamadı.");
   const rows = await response.json() as Array<{ role: "user" | "assistant"; content: string }>;
@@ -67,7 +67,7 @@ export async function saveRoomMessage(sessionId: string, role: "user" | "assista
     headers: headers(key, { Prefer: "return=minimal" }),
     body: JSON.stringify({ session_id: sessionId, role, content: content.slice(0, 12000) }),
     cache: "no-store",
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(2000)
   });
   if (!response.ok) throw new Error("Mesaj ortak hafızaya kaydedilemedi.");
 }
@@ -98,7 +98,7 @@ export async function saveAgentRuns(sessionId: string, requestId: string, runs: 
     headers: headers(key, { Prefer: "return=minimal" }),
     body: JSON.stringify(rows),
     cache: "no-store",
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(2000)
   });
   if (!response.ok) throw new Error("Ajan çalışma kayıtları kaydedilemedi.");
 }
@@ -112,7 +112,7 @@ export async function consumeRoomRateLimit(ipAddress: string) {
     headers: headers(key),
     body: JSON.stringify({ p_bucket_key: bucketKey, p_limit: 3, p_window_seconds: 60 }),
     cache: "no-store",
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(2000)
   });
   if (!response.ok) throw new Error("İstek limiti kontrol edilemedi.");
   return response.json() as Promise<boolean>;
