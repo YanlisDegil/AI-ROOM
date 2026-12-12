@@ -3,88 +3,87 @@ import { runRoom, type ReasoningLevel, type RoomAttachment } from "@/lib/ai-room
 import { consumeRoomRateLimit, ensureRoomSession, loadRoomHistory, saveAgentRuns, saveRoomMessage } from "@/lib/ai-room-memory";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const runtime="nodejs";
+export const dynamic="force-dynamic";
+export const maxDuration=60;
 
-function json(data: unknown, status = 200) {
-  return Response.json(data, { status, headers: { "Cache-Control": "no-store, max-age=0" } });
+function json(data:unknown,status=200) {
+  return Response.json(data,{status,headers:{"Cache-Control":"no-store, max-age=0"}});
 }
-function getClientIp(request: Request) {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown";
+function getClientIp(request:Request) {
+  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()||request.headers.get("x-real-ip")||"unknown";
 }
-function isUuid(value: string) {
+function isUuid(value:string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
-async function getUser() {
-  const supabase = await getSupabaseServerClient();
-  const { data, error } = await supabase.auth.getUser();
-  return error || !data.user ? null : data.user;
+async function getAuthContext() {
+  const supabase=await getSupabaseServerClient();
+  const {data,error}=await supabase.auth.getUser();
+  return error||!data.user?null:{supabase,user:data.user};
 }
-async function readAttachments(form: FormData): Promise<RoomAttachment[]> {
-  const files = form.getAll("files").filter((entry): entry is File => entry instanceof File && entry.size > 0);
-  if (files.length > 5) throw new Error("Bir mesaja en fazla 5 dosya ekleyebilirsin.");
-  if (files.reduce((total,file)=>total+file.size,0) > 3*1024*1024) throw new Error("Eklerin toplam boyutu 3 MB sınırını aşamaz.");
-  const attachments: RoomAttachment[] = [];
-  for (const file of files) {
-    if (file.size > 2*1024*1024) throw new Error(`${file.name}: dosya 2 MB sınırını aşamaz.`);
-    const extension = file.name.toLowerCase().split(".").pop() || "";
-    const textLike = file.type.startsWith("text/") || ["txt","md","json","csv","js","jsx","ts","tsx","py","html","css","sql","xml","yaml","yml","log","sh"].includes(extension);
-    if (textLike) {
-      attachments.push({ name:file.name,mimeType:file.type||"text/plain",kind:"text",text:(await file.text()).slice(0,24000) });
-    } else if (file.type.startsWith("image/") && ["image/png","image/jpeg","image/webp","image/gif"].includes(file.type)) {
-      attachments.push({ name:file.name,mimeType:file.type,kind:"image",data:Buffer.from(await file.arrayBuffer()).toString("base64") });
-    } else if (file.type==="application/pdf" || extension==="pdf") {
-      attachments.push({ name:file.name,mimeType:"application/pdf",kind:"pdf",data:Buffer.from(await file.arrayBuffer()).toString("base64") });
-    } else {
-      throw new Error(`${file.name}: PNG/JPG/WebP/GIF, PDF, metin veya kod dosyası ekle.`);
-    }
+async function readAttachments(form:FormData):Promise<RoomAttachment[]> {
+  const files=form.getAll("files").filter((entry):entry is File=>entry instanceof File&&entry.size>0);
+  if(files.length>5) throw new Error("Bir mesaja en fazla 5 dosya ekleyebilirsin.");
+  if(files.reduce((total,file)=>total+file.size,0)>3*1024*1024) throw new Error("Eklerin toplam boyutu 3 MB sınırını aşamaz.");
+  const attachments:RoomAttachment[]=[];
+  for(const file of files) {
+    if(file.size>2*1024*1024) throw new Error(`${file.name}: dosya 2 MB sınırını aşamaz.`);
+    const ext=file.name.toLowerCase().split(".").pop()||"";
+    const textLike=file.type.startsWith("text/")||["txt","md","json","csv","js","jsx","ts","tsx","py","html","css","sql","xml","yaml","yml","log","sh"].includes(ext);
+    if(textLike) attachments.push({name:file.name,mimeType:file.type||"text/plain",kind:"text",text:(await file.text()).slice(0,24000)});
+    else if(file.type.startsWith("image/")&&["image/png","image/jpeg","image/webp","image/gif"].includes(file.type))
+      attachments.push({name:file.name,mimeType:file.type,kind:"image",data:Buffer.from(await file.arrayBuffer()).toString("base64")});
+    else if(file.type==="application/pdf"||ext==="pdf")
+      attachments.push({name:file.name,mimeType:"application/pdf",kind:"pdf",data:Buffer.from(await file.arrayBuffer()).toString("base64")});
+    else throw new Error(`${file.name}: PNG/JPG/WebP/GIF, PDF, metin veya kod dosyası ekle.`);
   }
   return attachments;
 }
 
-export async function GET(request: Request) {
-  const user = await getUser().catch(()=>null);
-  if (!user) return json({error:"Sohbet geçmişi için giriş yapmalısın."},401);
-  const sessionId = new URL(request.url).searchParams.get("sessionId") || "";
-  if (!isUuid(sessionId)) return json({error:"Geçersiz sohbet oturumu."},400);
-  try { return json({messages:await loadRoomHistory(sessionId,user.id)}); }
-  catch(error) { return json({error:error instanceof Error?error.message:"Sohbet geçmişi yüklenemedi."},403); }
+export async function GET(request:Request) {
+  const auth=await getAuthContext().catch(()=>null);
+  if(!auth) return json({error:"Sohbet geçmişi için giriş yapmalısın."},401);
+  const sessionId=new URL(request.url).searchParams.get("sessionId")||"";
+  if(!isUuid(sessionId)) return json({error:"Geçersiz sohbet oturumu."},400);
+  try {
+    return json({messages:await loadRoomHistory(auth.supabase,sessionId,auth.user.id)});
+  } catch(error) {
+    return json({error:error instanceof Error?error.message:"Sohbet geçmişi yüklenemedi."},403);
+  }
 }
 
-export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  if (origin) {
-    try { if (new URL(origin).origin !== new URL(request.url).origin) return json({error:"Bu isteğe izin verilmiyor."},403); }
-    catch { return json({error:"Geçersiz istek kaynağı."},400); }
+export async function POST(request:Request) {
+  const origin=request.headers.get("origin");
+  if(origin) {
+    try {if(new URL(origin).origin!==new URL(request.url).origin)return json({error:"Bu isteğe izin verilmiyor."},403);}
+    catch {return json({error:"Geçersiz istek kaynağı."},400);}
   }
-  const user = await getUser().catch(()=>null);
-  if (!user) return json({error:"Mesaj göndermek için hesabına giriş yapmalısın."},401);
+  const auth=await getAuthContext().catch(()=>null);
+  if(!auth) return json({error:"Mesaj göndermek için hesabına giriş yapmalısın."},401);
 
-  let form: FormData;
-  try { form = await request.formData(); }
-  catch { return json({error:"Geçersiz form verisi."},400); }
+  let form:FormData;
+  try {form=await request.formData();}
+  catch {return json({error:"Geçersiz form verisi."},400);}
 
-  const message = String(form.get("message")||"").trim();
-  const sessionId = String(form.get("sessionId")||"");
-  const rawReasoning = String(form.get("reasoning")||"medium");
-  const reasoning: ReasoningLevel = ["low","medium","high","very-high"].includes(rawReasoning) ? rawReasoning as ReasoningLevel : "medium";
-  if (!message || message.length>4000) return json({error:"Mesaj 1–4000 karakter arasında olmalı."},400);
-  if (!isUuid(sessionId)) return json({error:"Geçersiz sohbet oturumu."},400);
+  const message=String(form.get("message")||"").trim();
+  const sessionId=String(form.get("sessionId")||"");
+  const rawReasoning=String(form.get("reasoning")||"medium");
+  const reasoning:ReasoningLevel=["low","medium","high","very-high"].includes(rawReasoning)?rawReasoning as ReasoningLevel:"medium";
+  if(!message||message.length>4000)return json({error:"Mesaj 1–4000 karakter arasında olmalı."},400);
+  if(!isUuid(sessionId))return json({error:"Geçersiz sohbet oturumu."},400);
 
-  let attachments: RoomAttachment[];
-  try { attachments=await readAttachments(form); }
-  catch(error) { return json({error:error instanceof Error?error.message:"Dosya okunamadı."},400); }
+  let attachments:RoomAttachment[];
+  try {attachments=await readAttachments(form);}
+  catch(error){return json({error:error instanceof Error?error.message:"Dosya okunamadı."},400);}
 
-  let history: Array<{role:"user"|"assistant";text:string}>=[];
+  let history:Array<{role:"user"|"assistant";text:string}>=[];
   try {
-    const allowed=await consumeRoomRateLimit(getClientIp(request),user.id);
-    if (!allowed) return json({error:"İstek sınırına ulaşıldı. Bir dakika sonra tekrar dene."},429);
-    await ensureRoomSession(sessionId,user.id);
-    // Capture only earlier turns before saving this turn; do not feed the current message twice.
-    history=await loadRoomHistory(sessionId,user.id);
-    const summary=attachments.length?"\n\n[Ekler: "+attachments.map((item)=>item.name).join(", ")+"]":"";
-    await saveRoomMessage(sessionId,user.id,"user",message+summary);
+    const allowed=await consumeRoomRateLimit(auth.supabase,getClientIp(request),auth.user.id);
+    if(!allowed)return json({error:"İstek sınırına ulaşıldı. Bir dakika sonra tekrar dene."},429);
+    await ensureRoomSession(auth.supabase,sessionId,auth.user.id);
+    history=await loadRoomHistory(auth.supabase,sessionId,auth.user.id);
+    const summary=attachments.length?"\n\n[Ekler: "+attachments.map(item=>item.name).join(", ")+"]":"";
+    await saveRoomMessage(auth.supabase,sessionId,auth.user.id,"user",message+summary);
   } catch(error) {
     return json({error:error instanceof Error?error.message:"Ortak hafızaya erişilemedi."},503);
   }
@@ -100,13 +99,13 @@ export async function POST(request: Request) {
           const result=await runRoom(message,history,reasoning,attachments,send);
           let memorySaved=true;
           try {
-            await saveAgentRuns(sessionId,user.id,requestId,result.agentOutputs);
-            await saveRoomMessage(sessionId,user.id,"assistant",result.reply);
-          } catch { memorySaved=false; }
+            await saveAgentRuns(auth.supabase,sessionId,auth.user.id,requestId,result.agentOutputs);
+            await saveRoomMessage(auth.supabase,sessionId,auth.user.id,"assistant",result.reply);
+          } catch {memorySaved=false;}
           send({type:"complete",...result,requestId,memorySaved,finishedAt:Date.now()});
         } catch(error) {
           send({type:"error",message:error instanceof Error?error.message:"ULTRON işlemi tamamlayamadı.",requestId});
-        } finally { controller.close(); }
+        } finally {controller.close();}
       })();
     }
   });
