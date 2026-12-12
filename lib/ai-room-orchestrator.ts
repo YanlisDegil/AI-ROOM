@@ -168,7 +168,7 @@ function extractText(data: any, protocol: ProviderConfig["protocol"]): string {
   return "";
 }
 
-async function requestModel(candidate: Candidate, system: string, prompt: string) {
+async function requestModel(candidate: Candidate, system: string, prompt: string, maxOutputTokens = 650) {
   const { provider, key } = candidate;
   const model = envValue(provider.modelEnv) || provider.defaultModel;
   let url = provider.endpoint;
@@ -181,7 +181,7 @@ async function requestModel(candidate: Candidate, system: string, prompt: string
     body = {
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 650 }
+      generationConfig: { temperature: 0.2, maxOutputTokens }
     };
   } else if (provider.protocol === "responses") {
     headers.Authorization = `Bearer ${key}`;
@@ -189,7 +189,7 @@ async function requestModel(candidate: Candidate, system: string, prompt: string
       model,
       instructions: system,
       input: prompt,
-      max_output_tokens: 650
+      max_output_tokens: maxOutputTokens
     };
   } else {
     headers.Authorization = `Bearer ${key}`;
@@ -200,7 +200,7 @@ async function requestModel(candidate: Candidate, system: string, prompt: string
         { role: "user", content: prompt }
       ],
       temperature: 0.2,
-      max_tokens: 650,
+      max_tokens: maxOutputTokens,
       stream: false
     };
   }
@@ -349,4 +349,61 @@ export async function runRoom(message: string, history: Array<{ role: string; te
     degraded: successful < 4,
     providerInventory: getProviderInventory()
   };
+}
+
+
+export async function runProviderBootstrap() {
+  const results = await Promise.all(
+    providers.map(async (provider) => {
+      const candidates = getCandidatesForProvider(provider.id);
+      if (!candidates.length) {
+        return { id: provider.id, label: provider.label, status: "missing" as const, model: envValue(provider.modelEnv) || provider.defaultModel };
+      }
+
+      const started = Date.now();
+      let lastError = "Bağlantı kurulamadı.";
+      for (const candidate of candidates.slice(0, 2)) {
+        try {
+          const result = await requestModel(
+            candidate,
+            ROOM_INTRO + "\n\nKİMLİK TESTİ: Bu AI ROOM odasına ilk girişin. Bu mesajla çalışma odasını ve görev sınırlarını tanı. Yalnızca şu kısa yanıtı ver: READY — " + provider.label,
+            "AI ROOM tanıtım mesajını aldığını ve bağlantının çalıştığını doğrula. Yalnızca READY yanıtı ver.",
+            24
+          );
+          return {
+            id: provider.id,
+            label: provider.label,
+            status: "online" as const,
+            model: result.model,
+            durationMs: Date.now() - started
+          };
+        } catch (error) {
+          lastError = safeError(error);
+        }
+      }
+      return {
+        id: provider.id,
+        label: provider.label,
+        status: "error" as const,
+        model: envValue(provider.modelEnv) || provider.defaultModel,
+        durationMs: Date.now() - started,
+        error: lastError
+      };
+    })
+  );
+  return results;
+}
+
+function getCandidatesForProvider(id: ProviderId): Candidate[] {
+  const provider = providers.find((item) => item.id === id);
+  if (!provider) return [];
+  const seen = new Set<string>();
+  const candidates: Candidate[] = [];
+  for (const envKey of provider.envKeys) {
+    const key = envValue(envKey);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    candidates.push({ provider, envKey, key });
+  }
+  return candidates;
 }
