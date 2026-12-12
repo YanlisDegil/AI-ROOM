@@ -31,7 +31,7 @@ function cleanHistory(value: unknown): HistoryItem[] {
 }
 
 async function gemini(key: string, message: string, history: HistoryItem[]) {
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
   const contents = [
     ...history.map((item) => ({
       role: item.role === "assistant" ? "model" : "user",
@@ -59,10 +59,13 @@ async function gemini(key: string, message: string, history: HistoryItem[]) {
     );
     const data = await response.json().catch(() => null);
     if (!response.ok) {
+      const detail = typeof data?.error?.message === "string"
+        ? data.error.message.slice(0, 240)
+        : "Ayrıntı alınamadı.";
       return {
         error: response.status === 429
           ? "Gemini kullanım sınırına ulaşıldı; daha sonra tekrar dene."
-          : `Gemini isteği başarısız oldu (HTTP ${response.status}). API anahtarını, model adını veya kotanı kontrol et.`,
+          : `Gemini isteği başarısız oldu (HTTP ${response.status}): ${detail}`,
         status: response.status === 429 ? 429 : 502
       };
     }
