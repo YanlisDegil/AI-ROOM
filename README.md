@@ -40,7 +40,7 @@ The server accepts these existing variable names:
 
 Optional model overrides:
 
-- `GEMINI_MODEL` (default: `gemini-2.5-flash`)
+- `GEMINI_MODEL` (default: `gemini-3.8-flash`)
 - `OPENROUTER_MODEL` (default: `openrouter/free`)
 
 No application access code is required by the current chat flow. Since the endpoint is publicly callable, add durable rate limiting and user authentication before using paid API quotas or exposing it broadly.
