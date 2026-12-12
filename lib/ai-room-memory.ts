@@ -13,7 +13,8 @@ export type RoomSession = {
 };
 
 function configuration() {
-  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\\/$/, "");
+  const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+  const url = rawUrl.endsWith("/") ? rawUrl.slice(0, -1) : rawUrl;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (!url || !key) {
     throw new Error("Ortak hafıza için SUPABASE_URL ve SUPABASE_SERVICE_ROLE_KEY ayarlanmalı.");
