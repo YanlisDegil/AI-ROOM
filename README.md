@@ -49,6 +49,8 @@ Requires Node.js 20.9+.
 ```bash
 npm install
 npm run dev
+npm run typecheck
+npm run build
 ```
 
 All work must remain inside `YanlisDegil/AI-ROOM`; do not edit unrelated repositories.
