@@ -7,13 +7,15 @@ type ProviderStatus = {
   id: ProviderId;
   label: string;
   configured: boolean;
+  enabled: boolean;
+  costClass: "free-tier" | "paid";
   model: string;
   roleAssignments: string[];
 };
 type ProviderProbe = {
   id: ProviderId;
   label: string;
-  status: "missing" | "online" | "error";
+  status: "missing" | "disabled" | "online" | "error";
   model: string;
   durationMs?: number;
   error?: string;
@@ -29,6 +31,7 @@ type StatusPayload = {
 
 const statusLabel: Record<ProviderProbe["status"], string> = {
   missing: "Anahtar yok",
+  disabled: "Ücretli sağlayıcı kapalı",
   online: "Bağlantı başarılı",
   error: "Bağlantı hatası"
 };
@@ -141,7 +144,7 @@ export default function AgentControlPanel() {
                 <div className="agent-control-candidates">
                   {candidates.map((provider) => {
                     const probe = probeById.get(provider.id);
-                    const status = probe?.status || (provider.configured ? "pending" : "missing");
+                    const status = probe?.status || (provider.configured ? (provider.enabled ? "pending" : "disabled") : "missing");
                     return (
                       <span className="agent-provider-chip" key={provider.id}>
                         {provider.label}: {status === "pending" ? "Test edilmedi" : statusLabel[status as ProviderProbe["status"]]}
@@ -180,7 +183,7 @@ export default function AgentControlPanel() {
               <div className="provider-status-row" key={provider.id}>
                 <div className="provider-status-main">
                   <strong>{provider.label}</strong>
-                  <span>{provider.model}</span>
+                  <span>{provider.model} · {provider.costClass === "paid" ? "Ücretli olabilir" : "Ücretsiz kota olabilir"}</span>
                 </div>
                 <div className={`live-state ${statusClass}`}>{statusText}</div>
                 {probe?.durationMs !== undefined && <small>{probe.durationMs} ms</small>}
