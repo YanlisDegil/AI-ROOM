@@ -1,0 +1,27 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+
+# Build output
+/dist
+/build
+
+# Local environment files (never commit API keys)
+/.env
+/.env.*
+!.env.example
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Editor and OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
