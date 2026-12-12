@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Typecheck, build and dependency audit
+    name: Typecheck, build and full dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -27,11 +27,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install dependencies
+      - name: Resolve and install dependencies
         run: npm install --no-audit
+      - name: Upload resolved lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-room-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
       - name: TypeScript check
         run: npm run typecheck
       - name: Production build
         run: npm run build
-      - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=high
+      - name: Audit all dependencies
+        run: npm audit --audit-level=high
