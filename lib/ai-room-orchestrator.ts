@@ -9,6 +9,7 @@ type ProviderConfig = {
   defaultModel: string;
   endpoint: string;
   protocol: "gemini" | "responses" | "chat";
+  costClass: "free-tier" | "paid";
 };
 
 type Candidate = {
@@ -36,7 +37,8 @@ const providers: ProviderConfig[] = [
     modelEnv: "GEMINI_MODEL",
     defaultModel: "gemini-3.8-flash",
     endpoint: "https://generativelanguage.googleapis.com/v1beta",
-    protocol: "gemini"
+    protocol: "gemini",
+    costClass: "free-tier"
   },
   {
     id: "openrouter",
@@ -45,7 +47,8 @@ const providers: ProviderConfig[] = [
     modelEnv: "OPENROUTER_MODEL",
     defaultModel: "openrouter/free",
     endpoint: "https://openrouter.ai/api/v1/chat/completions",
-    protocol: "chat"
+    protocol: "chat",
+    costClass: "free-tier"
   },
   {
     id: "groq",
@@ -54,7 +57,8 @@ const providers: ProviderConfig[] = [
     modelEnv: "GROQ_MODEL",
     defaultModel: "openai/gpt-oss-120b",
     endpoint: "https://api.groq.com/openai/v1/chat/completions",
-    protocol: "chat"
+    protocol: "chat",
+    costClass: "free-tier"
   },
   {
     id: "deepseek",
@@ -63,7 +67,8 @@ const providers: ProviderConfig[] = [
     modelEnv: "DEEPSEEK_MODEL",
     defaultModel: "deepseek-flash",
     endpoint: "https://api.deepseek.com/chat/completions",
-    protocol: "chat"
+    protocol: "chat",
+    costClass: "paid"
   },
   {
     id: "openai",
@@ -72,7 +77,8 @@ const providers: ProviderConfig[] = [
     modelEnv: "OPENAI_MODEL",
     defaultModel: "gpt-6-luna",
     endpoint: "https://api.openai.com/v1/responses",
-    protocol: "responses"
+    protocol: "responses",
+    costClass: "paid"
   },
   {
     id: "ollama",
@@ -81,7 +87,8 @@ const providers: ProviderConfig[] = [
     modelEnv: "OLLAMA_MODEL",
     defaultModel: "gemma4:31b",
     endpoint: "https://ollama.com/v1/chat/completions",
-    protocol: "chat"
+    protocol: "chat",
+    costClass: "paid"
   }
 ];
 
@@ -110,6 +117,14 @@ function envValue(name: string): string {
   return (process.env[name] || "").trim();
 }
 
+function paidProvidersEnabled() {
+  return envValue("AI_ROOM_ALLOW_PAID_PROVIDERS").toLowerCase() === "true";
+}
+
+function isProviderAllowed(provider: ProviderConfig) {
+  return provider.costClass === "free-tier" || paidProvidersEnabled();
+}
+
 function getCandidates(agent: AgentId): Candidate[] {
   const ordered = rolePriority[agent];
   const candidates: Candidate[] = [];
@@ -117,7 +132,7 @@ function getCandidates(agent: AgentId): Candidate[] {
 
   for (const id of ordered) {
     const config = providers.find((item) => item.id === id);
-    if (!config) continue;
+    if (!config || !isProviderAllowed(config)) continue;
 
     for (const envKey of config.envKeys) {
       const key = envValue(envKey);
@@ -134,6 +149,8 @@ export function getProviderInventory() {
     id: provider.id,
     label: provider.label,
     configured: provider.envKeys.some((key) => Boolean(envValue(key))),
+    enabled: isProviderAllowed(provider),
+    costClass: provider.costClass,
     model: envValue(provider.modelEnv) || provider.defaultModel,
     roleAssignments: (Object.keys(rolePriority) as AgentId[]).filter((agent) =>
       rolePriority[agent].includes(provider.id)
@@ -381,7 +398,14 @@ export async function runProviderBootstrap() {
     providers.map(async (provider) => {
       const candidates = getCandidatesForProvider(provider.id);
       if (!candidates.length) {
-        return { id: provider.id, label: provider.label, status: "missing" as const, model: envValue(provider.modelEnv) || provider.defaultModel };
+        const configured = provider.envKeys.some((key) => Boolean(envValue(key)));
+        return {
+          id: provider.id,
+          label: provider.label,
+          status: configured ? "disabled" as const : "missing" as const,
+          model: envValue(provider.modelEnv) || provider.defaultModel,
+          costClass: provider.costClass
+        };
       }
 
       const started = Date.now();
@@ -399,6 +423,7 @@ export async function runProviderBootstrap() {
             label: provider.label,
             status: "online" as const,
             model: result.model,
+            costClass: provider.costClass,
             durationMs: Date.now() - started
           };
         } catch (error) {
@@ -410,6 +435,7 @@ export async function runProviderBootstrap() {
         label: provider.label,
         status: "error" as const,
         model: envValue(provider.modelEnv) || provider.defaultModel,
+        costClass: provider.costClass,
         durationMs: Date.now() - started,
         error: lastError
       };
