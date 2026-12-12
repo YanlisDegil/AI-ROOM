@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { headers } from "next/headers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,13 +12,11 @@ function json(data: unknown, status = 200) {
   });
 }
 
-function authorized(request: Request) {
-  const expected = process.env.AI_ROOM_ACCESS_CODE ?? "";
-  const supplied = request.headers.get("x-ai-room-access-code") ?? "";
-  if (expected.length < 24 || supplied.length < 24 || supplied.length > 256) return false;
-  const a = Buffer.from(expected);
-  const b = Buffer.from(supplied);
-  return a.length === b.length && timingSafeEqual(a, b);
+function getProviderKey(provider: "gemini" | "openrouter") {
+  if (provider === "gemini") {
+    return process.env.Gemini || process.env.GEMINI_API_KEY || "";
+  }
+  return process.env.OPENROUTER || process.env.OpenRouter2 || process.env.OPENROUTER_API_KEY || "";
 }
 
 function cleanHistory(value: unknown): HistoryItem[] {
@@ -34,11 +32,8 @@ function cleanHistory(value: unknown): HistoryItem[] {
     .map((item) => ({ role: item.role, text: item.text.slice(0, 2000) }));
 }
 
-async function gemini(message: string, history: HistoryItem[]) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) return { error: "GEMINI_API_KEY Vercel ortam değişkeninde tanımlanmamış.", status: 503 };
-
-  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+async function gemini(key: string, message: string, history: HistoryItem[]) {
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   const contents = [
     ...history.map((item) => ({
       role: item.role === "assistant" ? "model" : "user",
@@ -49,7 +44,7 @@ async function gemini(message: string, history: HistoryItem[]) {
 
   try {
     const response = await fetch(
-      \`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(model)}:generateContent\`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -58,7 +53,7 @@ async function gemini(message: string, history: HistoryItem[]) {
             parts: [{ text: "Sen AI ROOM içindeki yardımcı asistansın. Türkçe, doğru ve açık cevap ver. Bilmediğin bilgileri uydurma. Gizli anahtarları isteme." }]
           },
           contents,
-          generationConfig: { temperature: 0.7, maxOutputTokens: 700 }
+          generationConfig: { temperature: 0.7, maxOutputTokens: 900 }
         }),
         signal: AbortSignal.timeout(30000),
         cache: "no-store"
@@ -69,7 +64,7 @@ async function gemini(message: string, history: HistoryItem[]) {
       return {
         error: response.status === 429
           ? "Gemini kullanım sınırına ulaşıldı; daha sonra tekrar dene."
-          : \`Gemini isteği başarısız oldu (HTTP \${response.status}). Anahtar, model veya kota ayarını kontrol et.\`,
+          : `Gemini isteği başarısız oldu (HTTP ${response.status}). API anahtarını, model adını veya kotanı kontrol et.`,
         status: response.status === 429 ? 429 : 502
       };
     }
@@ -83,10 +78,7 @@ async function gemini(message: string, history: HistoryItem[]) {
   }
 }
 
-async function openrouter(message: string, history: HistoryItem[]) {
-  const key = process.env.OPENROUTER_API_KEY;
-  if (!key) return { error: "OPENROUTER_API_KEY Vercel ortam değişkeninde tanımlanmamış.", status: 503 };
-
+async function openrouter(key: string, message: string, history: HistoryItem[]) {
   const model = process.env.OPENROUTER_MODEL || "openrouter/free";
   const messages = [
     { role: "system", content: "Sen AI ROOM içindeki yardımcı asistansın. Türkçe, doğru ve açık cevap ver. Bilmediğin bilgileri uydurma. Gizli anahtarları isteme." },
@@ -98,12 +90,12 @@ async function openrouter(message: string, history: HistoryItem[]) {
     const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
-        Authorization: \`Bearer \${key}\`,
+        Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
         "HTTP-Referer": "https://ai-room-cengiz6.vercel.app",
         "X-Title": "AI ROOM"
       },
-      body: JSON.stringify({ model, messages, max_tokens: 700, temperature: 0.7 }),
+      body: JSON.stringify({ model, messages, max_tokens: 900, temperature: 0.7 }),
       signal: AbortSignal.timeout(30000),
       cache: "no-store"
     });
@@ -112,15 +104,15 @@ async function openrouter(message: string, history: HistoryItem[]) {
       return {
         error: response.status === 429
           ? "OpenRouter kullanım sınırına ulaşıldı; daha sonra tekrar dene."
-          : \`OpenRouter isteği başarısız oldu (HTTP \${response.status}). Anahtar, model veya kota durumunu kontrol et.\`,
+          : `OpenRouter isteği başarısız oldu (HTTP ${response.status}). API anahtarını, model adını veya kotanı kontrol et.`,
         status: response.status === 429 ? 429 : 502
       };
     }
-    const content = data?.choices?.[0]?.message?.content;
-    const reply = typeof content === "string"
-      ? content.trim()
-      : Array.isArray(content)
-        ? content.map((part: { text?: string }) => part.text ?? "").join("").trim()
+    const answer = data?.choices?.[0]?.message?.content;
+    const reply = typeof answer === "string"
+      ? answer.trim()
+      : Array.isArray(answer)
+        ? answer.map((part: { text?: string }) => part.text ?? "").join("").trim()
         : "";
     return reply ? { reply, model: data?.model || model } : { error: "OpenRouter boş yanıt döndürdü.", status: 502 };
   } catch {
@@ -140,36 +132,34 @@ export async function POST(request: Request) {
     }
   }
 
-  let body: {
-    action?: string;
-    provider?: string;
-    message?: string;
-    history?: unknown;
-  };
+  let body: { provider?: string; message?: string; history?: unknown };
   try {
     body = await request.json();
   } catch {
     return json({ error: "Geçersiz JSON isteği." }, 400);
   }
 
-  if ((process.env.AI_ROOM_ACCESS_CODE ?? "").length < 24) {
-    return json({ error: "AI_ROOM_ACCESS_CODE henüz Vercel ortam değişkenlerine eklenmemiş." }, 503);
-  }
-  if (!authorized(request)) return json({ error: "Erişim kodu hatalı veya eksik." }, 401);
-  if (body.action === "verify") return json({ ok: true });
+  const provider = body.provider === "gemini" || body.provider === "openrouter" ? body.provider : null;
+  if (!provider) return json({ error: "Desteklenmeyen model sağlayıcısı." }, 400);
 
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message || message.length > 4000) {
     return json({ error: "Mesaj 1–4000 karakter arasında olmalı." }, 400);
   }
 
+  const key = getProviderKey(provider);
+  if (!key) {
+    const variableNames = provider === "gemini"
+      ? "Gemini veya GEMINI_API_KEY"
+      : "OPENROUTER, OpenRouter2 veya OPENROUTER_API_KEY";
+    return json({ error: `${variableNames} Vercel ortam değişkeninde bulunamadı.` }, 503);
+  }
+
   const history = cleanHistory(body.history);
-  const result = body.provider === "gemini"
-    ? await gemini(message, history)
-    : body.provider === "openrouter"
-      ? await openrouter(message, history)
-      : { error: "Desteklenmeyen model sağlayıcısı.", status: 400 };
+  const result = provider === "gemini"
+    ? await gemini(key, message, history)
+    : await openrouter(key, message, history);
 
   if ("error" in result) return json({ error: result.error }, result.status);
-  return json({ reply: result.reply, model: result.model, provider: body.provider });
+  return json({ reply: result.reply, model: result.model, provider });
 }
