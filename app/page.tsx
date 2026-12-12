@@ -62,9 +62,13 @@ export default function Home() {
 
   useEffect(() => {
     try {
+      const roomFromLink = new URLSearchParams(window.location.search).get("room");
+      const validRoomLink = roomFromLink && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(roomFromLink)
+        ? roomFromLink
+        : null;
       const existing = localStorage.getItem("ai-room-session-id");
-      const id = existing || crypto.randomUUID();
-      if (!existing) localStorage.setItem("ai-room-session-id", id);
+      const id = validRoomLink || existing || crypto.randomUUID();
+      localStorage.setItem("ai-room-session-id", id);
       setSessionId(id);
     } catch {
       setSystemNotice("Tarayıcı oturumu oluşturulamadı. Gizli mod veya yerel depolama ayarlarını kontrol et.");
@@ -100,6 +104,18 @@ export default function Home() {
     void restoreHistory();
     return () => { cancelled = true; };
   }, [sessionId]);
+
+  async function shareRoom() {
+    if (!sessionId) return;
+    const link = new URL(window.location.href);
+    link.searchParams.set("room", sessionId);
+    try {
+      await navigator.clipboard.writeText(link.toString());
+      setSystemNotice("Oda bağlantısı kopyalandı. Bu bağlantıya sahip olanlar oda geçmişine erişebilir; yalnızca güvendiğin cihazlarda aç.");
+    } catch {
+      setSystemNotice("Bağlantı kopyalanamadı. Tarayıcı adres çubuğundaki ?room= kimliğini kullanabilirsin.");
+    }
+  }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -275,7 +291,10 @@ export default function Home() {
           <section className="panel chat-panel">
             <div className="panel-header">
               <div><div className="panel-title">Ortak sohbet odası</div><div className="panel-subtitle">Ajanlar kullanıcı isteğini tek görev olarak paylaşır.</div></div>
-              <span className="tag">OTOMATİK YÖNLENDİRME</span>
+              <div className="chat-header-actions">
+                <span className="tag">OTOMATİK YÖNLENDİRME</span>
+                <button className="secondary-button" type="button" onClick={shareRoom} disabled={!sessionId}>Oda bağlantısını kopyala</button>
+              </div>
             </div>
             <div className="chat-intro">
               Mesajın önce Planner'a gider. Coder çözüm üretir; Reviewer ve Tester paralel kontrol yapar.
