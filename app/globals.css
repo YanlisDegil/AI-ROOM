@@ -434,3 +434,9 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   .agent-control-actions { display: grid; grid-template-columns: 1fr; }
   .agent-control-actions button { width: 100%; min-height: 42px; }
 }
+
+.chat-header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 680px) {
+  .chat-header-actions { width: 100%; justify-content: space-between; }
+  .chat-header-actions .secondary-button { min-height: 38px; }
+}
