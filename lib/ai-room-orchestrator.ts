@@ -243,7 +243,7 @@ async function runAgent(agent: AgentId, prompt: string): Promise<AgentRun> {
   const started = Date.now();
   const candidates = getCandidates(agent);
   const tried: string[] = [];
-  const maxAttempts = 3;
+  const maxAttempts = 2;
   let lastError = "Bu rol için yapılandırılmış bir API anahtarı bulunamadı.";
 
   for (const candidate of candidates.slice(0, maxAttempts)) {
