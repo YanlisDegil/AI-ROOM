@@ -131,13 +131,14 @@ export default function AgentControlPanel() {
               provider.roleAssignments.includes(agent.id)
             );
             const active = candidates.some((provider) => onlineIds.has(provider.id));
-            const hasConfigured = candidates.some((provider) => provider.configured);
+            const hasConfigured = candidates.some((provider) => provider.configured && provider.enabled);
+            const hasPaidDisabled = candidates.some((provider) => provider.configured && !provider.enabled);
             return (
               <article className="agent-control-card" key={agent.id}>
                 <div className="agent-control-card-head">
                   <strong>{agent.title}</strong>
                   <span className={active ? "live-state online" : hasConfigured ? "live-state pending" : "live-state offline"}>
-                    {active ? "Aktif sağlayıcı var" : hasConfigured ? "Bağlantı test edilmedi" : "Sağlayıcı bekliyor"}
+                    {active ? "Aktif sağlayıcı var" : hasConfigured ? "Bağlantı test edilmedi" : hasPaidDisabled ? "Ücretli sağlayıcı kapalı" : "Sağlayıcı bekliyor"}
                   </span>
                 </div>
                 <div className="agent-control-role">{agent.responsibility}</div>
@@ -172,7 +173,7 @@ export default function AgentControlPanel() {
             const statusText = probe
               ? statusLabel[probe.status]
               : provider.configured
-                ? "Anahtar tanımlı · test bekliyor"
+                ? (provider.enabled ? "Anahtar tanımlı · test bekliyor" : "Anahtar tanımlı · ücretli sağlayıcı kapalı")
                 : "Anahtar tanımlı değil";
             const statusClass = probe?.status === "online"
               ? "online"
