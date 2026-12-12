@@ -287,6 +287,41 @@ function formatHistory(history: Array<{ role: string; text: string }>) {
     .join("\n\n");
 }
 
+async function synthesizeAnswer(message: string, planner: AgentRun, coder: AgentRun, reviewer: AgentRun, tester: AgentRun) {
+  const candidates = getCandidates("Planner");
+  const system = ROOM_INTRO + "\n\nROL TALİMATI:\n" +
+    "Sen AI ROOM sonuç koordinatörüsün. Dört ajanın çıktılarını birleştir. Reviewer somut ve geçerli bir sorun bulduysa gizleme. Tester çalıştırmadığı testleri başarılı gösteremez. Ajanlar çelişirse kanıt ve kabul ölçütlerine göre karar ver; kanıt yoksa belirsizliği belirt. Coder taslağını doğrulanmamışsa uygulanmış gibi anlatma. Gereksiz iç toplantı dökümü verme; tek, tutarlı Türkçe cevap üret.";
+  const prompt = [
+    "KULLANICI İSTEĞİ:", message,
+    "", "PLANNER:", planner.output || planner.error || "Yanıt yok.",
+    "", "CODER:", coder.output || coder.error || "Yanıt yok.",
+    "", "REVIEWER:", reviewer.output || reviewer.error || "Yanıt yok.",
+    "", "TESTER:", tester.output || tester.error || "Yanıt yok.",
+    "", "Bu çıktılardan tutarlı nihai yanıt üret."
+  ].join("\n");
+
+  for (const candidate of candidates.slice(0, 2)) {
+    try {
+      const result = await requestModel(candidate, system, prompt, 900);
+      return { reply: result.output, provider: candidate.provider.id, model: result.model };
+    } catch {
+      // Try one backup provider; then use deterministic composition.
+    }
+  }
+
+  const blocks = [
+    coder.output ? "## Çözüm\n" + coder.output : "",
+    reviewer.output ? "## İnceleme\n" + reviewer.output : "## İnceleme\nReviewer yanıt veremedi.",
+    tester.output ? "## Test kontrolü\n" + tester.output : "## Test kontrolü\nTester yanıt veremedi."
+  ].filter(Boolean);
+  if (planner.output) blocks.unshift("## Plan\n" + planner.output);
+  return {
+    reply: blocks.join("\n\n") || "Şu anda hiçbir sağlayıcı yanıt vermedi.",
+    provider: null,
+    model: null
+  };
+}
+
 export async function runRoom(message: string, history: Array<{ role: string; text: string }>) {
   const sharedContext = formatHistory(history);
   const basePrompt = [
@@ -327,26 +362,15 @@ export async function runRoom(message: string, history: Array<{ role: string; te
   ]);
 
   const runs = [planner, coder, reviewer, tester];
-  const sections = [
-    coder.output ? `## Çözüm\n${coder.output}` : "",
-    reviewer.output ? `## Reviewer değerlendirmesi\n${reviewer.output}` : "## Reviewer değerlendirmesi\nİnceleme ajanı şu anda yanıt veremedi.",
-    tester.output ? `## Tester kontrolü\n${tester.output}` : "## Tester kontrolü\nTest ajanı şu anda yanıt veremedi."
-  ].filter(Boolean);
-
-  if (planner.output) sections.unshift(`## Plan\n${planner.output}`);
-
   const successful = runs.filter((run) => run.status === "completed").length;
-  const reply = sections.join("\n\n") || "Şu anda kullanılabilir hiçbir sağlayıcı yanıt vermedi. Ajan durum panelinden bağlantıları kontrol et.";
+  const final = await synthesizeAnswer(message, planner, coder, reviewer, tester);
 
   return {
-    reply,
+    reply: final.reply,
+    finalizer: { provider: final.provider, model: final.model },
     agents: runs.map(({ output, ...status }) => status),
-    agentOutputs: runs.map(({ agent, output, status }) => ({
-      agent,
-      status,
-      output: output || null
-    })),
-    degraded: successful < 4,
+    agentOutputs: runs.map(({ output, ...status }) => ({ ...status, output: output || null })),
+    degraded: successful < 4 || !final.provider,
     providerInventory: getProviderInventory()
   };
 }
