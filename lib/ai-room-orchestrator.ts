@@ -249,11 +249,11 @@ async function requestModel(candidate: Candidate, system: string, prompt: string
 }
 
 function safeError(error: unknown): string {
-  if (error instanceof Error) {
-    // Never return request headers, API keys, or full provider payloads to the browser.
-    return error.message.replace(/Bearer\\s+[^\\s]+/gi, "Bearer [gizlendi]").slice(0, 220);
-  }
-  return "Bilinmeyen sağlayıcı hatası.";
+  if (!(error instanceof Error)) return "Bilinmeyen sağlayıcı hatası.";
+  const match = error.message.match(/^([a-z]+) HTTP (\d{3})/i);
+  return match
+    ? \`\${match[1]} HTTP \${match[2]}\`
+    : "Sağlayıcı yanıt vermedi veya zaman aşımına uğradı.";
 }
 
 async function runAgent(agent: AgentId, prompt: string): Promise<AgentRun> {
@@ -317,7 +317,7 @@ async function synthesizeAnswer(message: string, planner: AgentRun, coder: Agent
     "", "Bu çıktılardan tutarlı nihai yanıt üret."
   ].join("\n");
 
-  for (const candidate of candidates.slice(0, 2)) {
+  for (const candidate of candidates.slice(0, 1)) {
     try {
       const result = await requestModel(candidate, system, prompt, 900);
       return { reply: result.output, provider: candidate.provider.id, model: result.model };
