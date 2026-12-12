@@ -446,7 +446,7 @@ export async function runProviderBootstrap() {
 
 function getCandidatesForProvider(id: ProviderId): Candidate[] {
   const provider = providers.find((item) => item.id === id);
-  if (!provider) return [];
+  if (!provider || !isProviderAllowed(provider)) return [];
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
   for (const envKey of provider.envKeys) {
