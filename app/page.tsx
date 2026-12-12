@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 type Section = "Dashboard" | "Chat Room" | "Agents" | "Models" | "Projects";
 type Provider = "gemini" | "openrouter";
@@ -33,54 +33,8 @@ export default function Home() {
     }
   ]);
   const [draft, setDraft] = useState("");
-  const [accessCode, setAccessCode] = useState("");
-  const [accessDraft, setAccessDraft] = useState("");
-  const [unlocked, setUnlocked] = useState(false);
-  const [verifying, setVerifying] = useState(false);
   const [sending, setSending] = useState(false);
   const [apiError, setApiError] = useState("");
-
-  async function verifyAccess(code: string) {
-    const value = code.trim();
-    if (value.length < 24) {
-      setApiError("Erişim kodu en az 24 karakter olmalı.");
-      return;
-    }
-
-    setVerifying(true);
-    setApiError("");
-    try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-ai-room-access-code": value
-        },
-        body: JSON.stringify({ action: "verify" })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "Erişim doğrulanamadı.");
-
-      setAccessCode(value);
-      sessionStorage.setItem("ai-room-access-code", value);
-      setUnlocked(true);
-      setApiError("");
-    } catch (error) {
-      setApiError(error instanceof Error ? error.message : "Bağlantı kurulamadı.");
-    } finally {
-      setVerifying(false);
-    }
-  }
-
-  useEffect(() => {
-    const saved = sessionStorage.getItem("ai-room-access-code");
-    if (saved) {
-      setAccessDraft(saved);
-      void verifyAccess(saved);
-    }
-    // Restore access for this browser tab only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -100,10 +54,7 @@ export default function Home() {
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-ai-room-access-code": accessCode
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider, message: text, history })
       });
       const data = await response.json().catch(() => ({}));
@@ -171,37 +122,6 @@ export default function Home() {
           </div>
         </div>
       </aside>
-
-      {!unlocked && (
-        <div className="access-overlay">
-          <form
-            className="access-card"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void verifyAccess(accessDraft);
-            }}
-          >
-            <div className="brand-mark access-mark">A</div>
-            <div className="eyebrow">AI ROOM / SECURE ACCESS</div>
-            <h2>Çalışma alanına giriş</h2>
-            <p>Devam etmek için Vercel'de tanımladığın AI_ROOM_ACCESS_CODE değerini gir. Bu kod, Gemini veya OpenRouter API anahtarından farklıdır.</p>
-            <input
-              className="access-input"
-              type="password"
-              autoComplete="current-password"
-              value={accessDraft}
-              onChange={(event) => setAccessDraft(event.target.value)}
-              placeholder="AI ROOM erişim kodu"
-              aria-label="AI ROOM erişim kodu"
-            />
-            {apiError && <div className="api-error" role="alert">{apiError}</div>}
-            <button className="primary-button access-submit" disabled={verifying || accessDraft.length < 24} type="submit">
-              {verifying ? "Kontrol ediliyor..." : "Güvenli giriş"}
-            </button>
-            <div className="helper-text">Erişim kodunu sohbetlerde veya GitHub'da paylaşma.</div>
-          </form>
-        </div>
-      )}
 
       <main className="main-area" id="main-content">
         <header className="topbar">
