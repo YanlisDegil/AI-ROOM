@@ -51,3 +51,19 @@ Keep real values in a local `.env.local` file or a hosting provider's encrypted 
 ## Development rule
 
 All work in this project must stay inside this repository. Do not edit unrelated repositories or files.
+
+
+## Secure AI provider setup
+
+In Vercel, open the **ai-room** project, then **Settings → Environment Variables**.
+Add these variables to the **Production** environment:
+
+- `AI_ROOM_ACCESS_CODE`: a random private access phrase of at least 24 characters (32+ recommended). This is the app's shared access code, not an AI API key.
+- `GEMINI_API_KEY`: optional Google Gemini API key.
+- `OPENROUTER_API_KEY`: optional OpenRouter API key.
+- `GEMINI_MODEL`: optional; defaults to `gemini-3.5-flash-lite`.
+- `OPENROUTER_MODEL`: optional; defaults to `openrouter/free`.
+
+Add only the provider key you have. Keep all secrets out of GitHub and never use a `NEXT_PUBLIC_` prefix for them. Save the variables and redeploy for the changes to take effect.
+
+The chat route checks the shared access code on the server before making a provider request. This is a basic private-use gate, not a substitute for individual accounts; Supabase Auth and persistent rate limiting should be added before wider public use.
