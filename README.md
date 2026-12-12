@@ -25,11 +25,10 @@ Only Gemini and OpenRouter free-model routing are enabled by default. Both have 
 
 ## Supabase Auth and account-owned chat memory
 1. Add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or legacy `NEXT_PUBLIC_SUPABASE_ANON_KEY`) to Vercel.
-2. Add server-only `SUPABASE_SECRET_KEY` (new `sb_secret_...` key). The legacy `SUPABASE_SERVICE_ROLE_KEY` remains supported as a fallback. `SUPABASE_URL` is optional because the public project URL is reused server-side.
-3. Run [supabase/schema.sql](supabase/schema.sql) in Supabase SQL Editor.
-4. Apply variables to Vercel Preview and Production, then redeploy.
+2. Run [supabase/schema.sql](supabase/schema.sql) in the AI ROOM Supabase SQL Editor.
+3. Apply the variables to Vercel Preview and Production, then redeploy.
 
-Supabase Auth uses cookie sessions via `@supabase/ssr`. Each chat session is linked to the authenticated Supabase user ID. The secret key stays on the server and must never be prefixed with `NEXT_PUBLIC_`, committed, displayed, or sent to a model.
+Supabase Auth uses cookie sessions via `@supabase/ssr`. Each chat session is linked to the authenticated Supabase user ID. The server uses the signed-in user's JWT and the publishable key; PostgreSQL Row Level Security restricts sessions, messages, agent outputs, and rate-limit rows to that user. **No service-role or Supabase secret key is required by the app.** Never place a Supabase secret key in `NEXT_PUBLIC_*`, the browser, a model prompt, or GitHub.
 
 In Supabase Auth settings, configure the Site URL and Redirect URLs for the production and Vercel Preview domains. If email confirmation is enabled, users must confirm their address before signing in.
 
