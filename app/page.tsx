@@ -1,10 +1,18 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import AgentControlPanel from "@/components/AgentControlPanel";
 
 type Section = "Dashboard" | "Chat Room" | "Agents" | "Models" | "Projects";
-type Provider = "gemini" | "openrouter";
-type Message = { id: number; role: "assistant" | "user"; text: string; time: string };
+type Message = { id: string; role: "assistant" | "user"; text: string; time: string };
+type AgentRun = {
+  agent: string;
+  status: "completed" | "failed";
+  providerLabel?: string;
+  model?: string;
+  durationMs: number;
+  error?: string;
+};
 
 const navigation: { name: Section; icon: string }[] = [
   { name: "Dashboard", icon: "⌂" },
@@ -14,71 +22,141 @@ const navigation: { name: Section; icon: string }[] = [
   { name: "Projects", icon: "▣" }
 ];
 
-const agents = [
-  { name: "Planner", role: "Görevleri analiz eder ve iş planı çıkarır.", icon: "⌘", specialty: "Planning" },
-  { name: "Coder", role: "Kod taslakları ve özellik geliştirme.", icon: "‹/›", specialty: "Development" },
-  { name: "Reviewer", role: "Kod kalitesi, güvenlik ve mantık kontrolü.", icon: "⌕", specialty: "Code review" },
-  { name: "Tester", role: "Test senaryoları ve hata raporları.", icon: "✓", specialty: "Quality assurance" }
+const roles = [
+  { name: "Planner", description: "İsteği analiz eder, görev planı ve kabul ölçütleri çıkarır." },
+  { name: "Coder", description: "Plan doğrultusunda çözüm ve kod taslağı üretir." },
+  { name: "Reviewer", description: "Çelişki, güvenlik ve kalite incelemesi yapar." },
+  { name: "Tester", description: "Test senaryoları üretir; çalıştırılmayan testleri açıkça belirtir." }
 ];
+
+const providers = [
+  { name: "Google Gemini", model: "gemini-3.8-flash", role: "Planlama ve inceleme" },
+  { name: "DeepSeek", model: "deepseek-flash", role: "Kod geliştirme ve yedek" },
+  { name: "Groq", model: "openai/gpt-oss-120b", role: "Hızlı test ve yedek" },
+  { name: "OpenRouter", model: "openrouter/free", role: "Genel yedek" },
+  { name: "OpenAI API", model: "gpt-6-luna", role: "Ek yedek sağlayıcı" },
+  { name: "Ollama Cloud", model: "gemma4:31b", role: "Ek yedek sağlayıcı" }
+];
+
+function currentTime() {
+  return new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+}
 
 export default function Home() {
   const [activeSection, setActiveSection] = useState<Section>("Dashboard");
-  const [provider, setProvider] = useState<Provider>("gemini");
   const [messages, setMessages] = useState<Message[]>([
     {
-      id: 1,
+      id: "welcome",
       role: "assistant",
-      text: "AI ROOM'a hoş geldin. Gemini veya OpenRouter sağlayıcısını seçip benimle sohbet edebilirsin.",
+      text: "AI ROOM ortak çalışma odasına hoş geldin. Mesajını gönderdiğinde Orchestrator görevi dört uzmana dağıtır; sonuçları denetleyip tek cevapta birleştirir.",
       time: "Şimdi"
     }
   ]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const [apiError, setApiError] = useState("");
+  const [sessionId, setSessionId] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [systemNotice, setSystemNotice] = useState("");
+  const [lastAgentRuns, setLastAgentRuns] = useState<AgentRun[]>([]);
+  const [degraded, setDegraded] = useState(false);
+
+  useEffect(() => {
+    try {
+      const existing = localStorage.getItem("ai-room-session-id");
+      const id = existing || crypto.randomUUID();
+      if (!existing) localStorage.setItem("ai-room-session-id", id);
+      setSessionId(id);
+    } catch {
+      setSystemNotice("Tarayıcı oturumu oluşturulamadı. Gizli mod veya yerel depolama ayarlarını kontrol et.");
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    async function restoreHistory() {
+      setHistoryLoading(true);
+      try {
+        const response = await fetch(`/api/chat?sessionId=${encodeURIComponent(sessionId)}`, { cache: "no-store" });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Sohbet geçmişi yüklenemedi.");
+        if (!cancelled && Array.isArray(data.messages) && data.messages.length) {
+          setMessages(data.messages.map((item: { role: "user" | "assistant"; text: string }, index: number) => ({
+            id: `history-${index}`,
+            role: item.role,
+            text: item.text,
+            time: ""
+          })));
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setSystemNotice(error instanceof Error ? error.message : "Ortak hafıza bağlantısı kurulamadı.");
+        }
+      } finally {
+        if (!cancelled) setHistoryLoading(false);
+      }
+    }
+    void restoreHistory();
+    return () => { cancelled = true; };
+  }, [sessionId]);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending) return;
+    if (!sessionId) {
+      setSystemNotice("Oda oturumu henüz hazır değil. Sayfayı yenileyip tekrar dene.");
+      return;
+    }
 
-    const history = messages.slice(-10).map((item) => ({
-      role: item.role,
-      text: item.text
-    }));
-    const now = new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
-    setMessages((current) => [...current, { id: Date.now(), role: "user", text, time: now }]);
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text,
+      time: currentTime()
+    };
+    setMessages((current) => [...current, userMessage]);
     setDraft("");
     setSending(true);
-    setApiError("");
+    setSystemNotice("");
+    setLastAgentRuns([]);
 
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, message: text, history })
+        body: JSON.stringify({ sessionId, message: text })
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "AI yanıtı alınamadı.");
+      if (!response.ok) throw new Error(data.error || "AI ROOM yanıt üretemedi.");
 
       setMessages((current) => [
         ...current,
         {
-          id: Date.now() + 1,
+          id: crypto.randomUUID(),
           role: "assistant",
-          text: data.reply,
-          time: new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })
+          text: data.reply || "Ajanlar boş yanıt döndürdü.",
+          time: currentTime()
         }
       ]);
+      setLastAgentRuns(Array.isArray(data.agents) ? data.agents : []);
+      setDegraded(Boolean(data.degraded));
+      setSystemNotice(
+        data.memorySaved
+          ? "Yanıt tamamlandı ve ortak hafızaya kaydedildi."
+          : "Yanıt geldi ancak ajan kayıtlarının tamamı hafızaya kaydedilemedi."
+      );
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "Bir hata oluştu.";
-      setApiError(reason);
+      const reason = error instanceof Error ? error.message : "Bilinmeyen bir hata oluştu.";
+      setSystemNotice(reason);
       setMessages((current) => [
         ...current,
         {
-          id: Date.now() + 2,
+          id: crypto.randomUUID(),
           role: "assistant",
-          text: reason,
-          time: new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })
+          text: `İstek tamamlanamadı: ${reason}`,
+          time: currentTime()
         }
       ]);
     } finally {
@@ -87,6 +165,7 @@ export default function Home() {
   }
 
   const title = activeSection === "Dashboard" ? "Kontrol Merkezi" : activeSection;
+  const completedAgents = lastAgentRuns.filter((run) => run.status === "completed").length;
 
   return (
     <div className="app-shell">
@@ -98,7 +177,6 @@ export default function Home() {
             <div className="brand-sub">MULTI-AGENT WORKSPACE</div>
           </div>
         </div>
-
         <div className="nav-label">Çalışma alanı</div>
         <nav className="nav-list" aria-label="Ana menü">
           {navigation.map((item) => (
@@ -114,11 +192,10 @@ export default function Home() {
             </button>
           ))}
         </nav>
-
         <div className="sidebar-bottom">
           <div className="connection-card">
-            <div className="connection-title"><span className="connection-dot" />Korumalı oturum</div>
-            <div className="connection-copy">Model anahtarları yalnızca sunucu tarafında kullanılır.</div>
+            <div className="connection-title"><span className="connection-dot" />Otomatik görev yöneticisi</div>
+            <div className="connection-copy">Kullanılabilir sağlayıcılar sırayla denenir. Anahtarlar yalnızca sunucuda tutulur.</div>
           </div>
         </div>
       </aside>
@@ -130,8 +207,8 @@ export default function Home() {
             <h1 className="page-title">{title}</h1>
           </div>
           <div className="top-actions">
-            <div className="status-pill"><span className="status-dot" /> Korumalı bağlantı</div>
-            <div className="user-pill"><span className="avatar">Y</span> YanlisDegil</div>
+            <div className="status-pill"><span className="status-dot" /> Otomatik model yönlendirme</div>
+            <div className="user-pill"><span className="avatar">A</span> AI ROOM</div>
           </div>
         </header>
 
@@ -140,38 +217,54 @@ export default function Home() {
             <div className="welcome-row">
               <div>
                 <div className="eyebrow">GENEL BAKIŞ</div>
-                <div className="welcome-copy">Yapay zekâ ekibinin, modellerinin ve projelerinin durumunu tek yerden takip et.</div>
+                <div className="welcome-copy">Tek görev yöneticisi; planlama, kodlama, inceleme ve test için dört uzman ajanı koordine eder.</div>
               </div>
-              <button className="primary-button" onClick={() => setActiveSection("Chat Room")} type="button">＋ Yeni sohbet başlat</button>
+              <button className="primary-button" onClick={() => setActiveSection("Chat Room")} type="button">＋ Yeni görev başlat</button>
             </div>
             <section className="stats-grid" aria-label="Sistem özeti">
-              <div className="stat-card"><div className="stat-label">Tanımlı ajan</div><div className="stat-value">04</div><div className="stat-note">Dört uzman rolü hazır</div></div>
-              <div className="stat-card"><div className="stat-label">Model sağlayıcısı</div><div className="stat-value">02</div><div className="stat-note">Gemini ve OpenRouter desteği</div></div>
-              <div className="stat-card"><div className="stat-label">Aktif proje</div><div className="stat-value">01</div><div className="stat-note">AI ROOM çalışma alanı</div></div>
-              <div className="stat-card"><div className="stat-label">Çalışan görev</div><div className="stat-value">01</div><div className="stat-note">Sohbet isteği gönderilebilir</div></div>
+              <div className="stat-card"><div className="stat-label">Uzman ajan</div><div className="stat-value">04</div><div className="stat-note">Planner · Coder · Reviewer · Tester</div></div>
+              <div className="stat-card"><div className="stat-label">Sağlayıcı adayı</div><div className="stat-value">06</div><div className="stat-note">Rol bazlı otomatik yedekleme</div></div>
+              <div className="stat-card"><div className="stat-label">Ortak oda</div><div className="stat-value">01</div><div className="stat-note">Oturum bazlı kalıcı geçmiş</div></div>
+              <div className="stat-card"><div className="stat-label">Son görev</div><div className="stat-value">{lastAgentRuns.length ? `${completedAgents}/4` : "—"}</div><div className="stat-note">{lastAgentRuns.length ? "Başarıyla yanıt veren ajan" : "Henüz görev çalıştırılmadı"}</div></div>
             </section>
+            {lastAgentRuns.length > 0 && (
+              <section className="panel dashboard-last-runs">
+                <div className="panel-header">
+                  <div><div className="panel-title">Son görev sonucu</div><div className="panel-subtitle">Ajan bazında son çalışma</div></div>
+                  <span className={degraded ? "live-state pending" : "live-state online"}>{degraded ? "Kısmi yanıt" : "4/4 görev tamamlandı"}</span>
+                </div>
+                <div className="agent-list">
+                  {lastAgentRuns.map((run) => (
+                    <div className="agent-row" key={run.agent}>
+                      <div className="agent-info"><div className="agent-name">{run.agent}</div><div className="agent-role">{run.providerLabel || "Sağlayıcı yok"} · {run.model || "Model yok"} · {run.durationMs} ms</div></div>
+                      <div className={`live-state ${run.status === "completed" ? "online" : "offline"}`}>{run.status === "completed" ? "Tamamlandı" : "Hata"}</div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
             <div className="content-grid">
               <section className="panel">
                 <div className="panel-header">
-                  <div><div className="panel-title">Uzman ajanlar</div><div className="panel-subtitle">AI ROOM ekibindeki roller</div></div>
-                  <button className="text-link" onClick={() => setActiveSection("Agents")} type="button">Tümünü gör →</button>
+                  <div><div className="panel-title">Uzman ajanlar</div><div className="panel-subtitle">Tek yönetici, kontrollü görev sırası</div></div>
+                  <button className="text-link" onClick={() => setActiveSection("Agents")} type="button">Canlı panel →</button>
                 </div>
                 <div className="agent-list">
-                  {agents.map((agent) => (
+                  {roles.map((agent) => (
                     <div className="agent-row" key={agent.name}>
-                      <div className="agent-icon">{agent.icon}</div>
-                      <div className="agent-info"><div className="agent-name">{agent.name}</div><div className="agent-role">{agent.role}</div></div>
-                      <div className="agent-state">Hazır</div>
+                      <div className="agent-icon">{agent.name.slice(0, 1)}</div>
+                      <div className="agent-info"><div className="agent-name">{agent.name}</div><div className="agent-role">{agent.description}</div></div>
+                      <div className="agent-state">Görev rolü</div>
                     </div>
                   ))}
                 </div>
               </section>
               <section className="panel">
-                <div className="panel-header"><div><div className="panel-title">Sağlayıcılar</div><div className="panel-subtitle">Sunucu tarafı bağlantıları</div></div></div>
+                <div className="panel-header"><div><div className="panel-title">Çalışma kuralları</div><div className="panel-subtitle">Tutarlı sonuç üretimi</div></div></div>
                 <div className="activity-list">
-                  <div className="activity-item"><span className="activity-mark" /><div><div className="activity-title">Gemini API</div><div className="activity-time">Vercel anahtarı bekleniyor</div></div></div>
-                  <div className="activity-item"><span className="activity-mark" /><div><div className="activity-title">OpenRouter API</div><div className="activity-time">Vercel anahtarı bekleniyor</div></div></div>
-                  <div className="activity-item"><span className="activity-mark" /><div><div className="activity-title">Erişim kodu koruması</div><div className="activity-time">Sunucu tarafında etkin</div></div></div>
+                  <div className="activity-item"><span className="activity-mark" /><div><div className="activity-title">Ortak bağlam</div><div className="activity-time">Her ajan aynı oda geçmişini ve ilgili önceki çıktıları alır.</div></div></div>
+                  <div className="activity-item"><span className="activity-mark" /><div><div className="activity-title">Yedek sağlayıcı</div><div className="activity-time">Kota, yetki veya zaman aşımında sıradaki sağlayıcı denenir.</div></div></div>
+                  <div className="activity-item"><span className="activity-mark" /><div><div className="activity-title">Sonuç denetimi</div><div className="activity-time">Reviewer ve Tester çıktıları nihai cevapta dikkate alınır.</div></div></div>
                 </div>
               </section>
             </div>
@@ -181,18 +274,22 @@ export default function Home() {
         {activeSection === "Chat Room" && (
           <section className="panel chat-panel">
             <div className="panel-header">
-              <div><div className="panel-title">Ortak sohbet odası</div><div className="panel-subtitle">Mesajlar şu anda bu tarayıcı oturumunda tutulur.</div></div>
-              <select className="provider-select" value={provider} onChange={(event) => setProvider(event.target.value as Provider)} aria-label="AI sağlayıcısı">
-                <option value="gemini">Gemini</option>
-                <option value="openrouter">OpenRouter Free</option>
-              </select>
+              <div><div className="panel-title">Ortak sohbet odası</div><div className="panel-subtitle">Ajanlar kullanıcı isteğini tek görev olarak paylaşır.</div></div>
+              <span className="tag">OTOMATİK YÖNLENDİRME</span>
             </div>
-            <div className="chat-intro">Seçtiğin sağlayıcıya güvenli sunucu bağlantısı üzerinden mesaj gönderilir. API anahtarların tarayıcıya aktarılmaz.</div>
+            <div className="chat-intro">
+              Mesajın önce Planner'a gider. Coder çözüm üretir; Reviewer ve Tester paralel kontrol yapar.
+              Bir sağlayıcı yanıt vermezse sistem rol için sıradaki API sağlayıcısını dener.
+            </div>
+            {historyLoading && <div className="helper-text">Ortak sohbet geçmişi yükleniyor...</div>}
             <div className="message-list" aria-live="polite">
               {messages.map((message) => (
                 <div className={`message ${message.role === "user" ? "user" : ""}`} key={message.id}>
                   <div className="message-avatar">{message.role === "user" ? "Y" : "AI"}</div>
-                  <div><div className="message-bubble">{message.text}</div><div className="message-meta">{message.role === "user" ? "Sen" : "AI ROOM"} · {message.time}</div></div>
+                  <div>
+                    <div className="message-bubble">{message.text}</div>
+                    <div className="message-meta">{message.role === "user" ? "Sen" : "AI ROOM"}{message.time ? ` · ${message.time}` : ""}</div>
+                  </div>
                 </div>
               ))}
             </div>
@@ -205,38 +302,43 @@ export default function Home() {
                 placeholder="AI ekibine bir görev yaz..."
                 aria-label="Mesajın"
                 maxLength={4000}
-                disabled={sending}
+                disabled={sending || !sessionId}
               />
-              <button className="primary-button" type="submit" disabled={sending || !draft.trim()}>
-                {sending ? "Yanıt bekleniyor..." : "Gönder ↗"}
+              <button className="primary-button" type="submit" disabled={sending || !draft.trim() || !sessionId}>
+                {sending ? "Ajanlar çalışıyor..." : "Gönder ↗"}
               </button>
             </form>
-            {apiError && <div className="api-error" role="alert">{apiError}</div>}
-            <div className="helper-text">Mesaj geçmişi şu an yalnızca bu oturumda tutulur. API anahtarlarını bu ekrana yazma.</div>
-          </section>
-        )}
-
-        {activeSection === "Agents" && (
-          <section>
-            <div className="welcome-row"><div className="welcome-copy">Her ajan tek bir uzmanlık alanına sahip olacak. Ajanlar şimdilik ayrı ayrı çalıştırılmıyor.</div><span className="tag">4 AJAN</span></div>
-            <div className="cards-grid">
-              {agents.map((agent) => (
-                <article className="agent-card" key={agent.name}>
-                  <div className="agent-card-top"><div className="agent-icon">{agent.icon}</div><span className="tag">Tanımlı</span></div>
-                  <h3>{agent.name}</h3><p>{agent.role}</p>
-                  <div style={{ marginTop: 15 }}><span className="tag">{agent.specialty}</span></div>
-                </article>
-              ))}
+            {lastAgentRuns.length > 0 && (
+              <div className="last-agent-strip">
+                {lastAgentRuns.map((run) => (
+                  <div className="last-agent-chip" key={run.agent}>
+                    <span className={run.status === "completed" ? "status-dot success" : "status-dot error"} />
+                    {run.agent}: {run.status === "completed" ? run.providerLabel || "Tamamlandı" : "Yedekler başarısız"}
+                  </div>
+                ))}
+              </div>
+            )}
+            {systemNotice && <div className="api-error" role="status">{systemNotice}</div>}
+            <div className="helper-text">
+              Aynı tarayıcıdaki oda geçmişi Supabase'de saklanır. Başka cihazlarla senkronizasyon için güvenli kullanıcı oturumu eklenmelidir.
             </div>
           </section>
         )}
 
+        {activeSection === "Agents" && <AgentControlPanel />}
+
         {activeSection === "Models" && (
           <section>
-            <div className="welcome-copy" style={{ marginBottom: 18 }}>Sohbet odasında iki sağlayıcı arasında geçiş yapabilirsin. API anahtarları Vercel'de tutulur.</div>
+            <div className="welcome-copy" style={{ marginBottom: 18 }}>Ajan yöneticisi bu sağlayıcıları rol önceliğine göre dener. Çalışan sağlayıcılar için Agents bölümündeki bağlantı testini kullan.</div>
             <div className="cards-grid">
-              <article className="model-card"><span className="tag">SAĞLAYICI 01</span><h3>Google Gemini</h3><p>Gemini API üzerinden sohbet yanıtları.</p><button className="secondary-button" type="button" onClick={() => { setProvider("gemini"); setActiveSection("Chat Room"); }}>Gemini ile sohbet et</button></article>
-              <article className="model-card"><span className="tag">SAĞLAYICI 02</span><h3>OpenRouter</h3><p>Ücretsiz model yönlendiricisi varsayılanı.</p><button className="secondary-button" type="button" onClick={() => { setProvider("openrouter"); setActiveSection("Chat Room"); }}>OpenRouter ile sohbet et</button></article>
+              {providers.map((provider) => (
+                <article className="model-card" key={provider.name}>
+                  <span className="tag">SAĞLAYICI</span>
+                  <h3>{provider.name}</h3>
+                  <p>Varsayılan model: {provider.model}</p>
+                  <p>Öncelikli kullanım: {provider.role}</p>
+                </article>
+              ))}
             </div>
           </section>
         )}
@@ -246,14 +348,15 @@ export default function Home() {
             <div className="project-box">
               <div className="eyebrow">BAĞLI GITHUB PROJESİ</div>
               <h2 style={{ fontSize: 19, margin: "12px 0 7px" }}>AI-ROOM</h2>
-              <p className="welcome-copy" style={{ marginBottom: 13 }}>AI ROOM uygulamasının kaynak kodu için ayrılmış depo.</p>
+              <p className="welcome-copy" style={{ marginBottom: 13 }}>Kaynak kod için ayrılmış tek depo. Uygulama içinden gerçek GitHub/Vercel işlemleri, kısıtlı sunucu entegrasyonu ve onay akışı tamamlandıktan sonra etkinleşecek.</p>
               <a className="project-url" href="https://github.com/YanlisDegil/AI-ROOM" target="_blank" rel="noreferrer">github.com/YanlisDegil/AI-ROOM ↗</a>
               <div style={{ marginTop: 17 }}><span className="tag">Public repository</span></div>
+              <div style={{ marginTop: 14 }}><a className="project-url" href="https://ai-room-cengiz6.vercel.app" target="_blank" rel="noreferrer">Vercel uygulaması ↗</a></div>
             </div>
           </section>
         )}
 
-        <footer className="helper-text" style={{ marginTop: 25 }}>AI ROOM · Model bağlantıları sunucu tarafında · Gizli anahtarlar istemciye gönderilmez.</footer>
+        <footer className="helper-text" style={{ marginTop: 25 }}>AI ROOM · API anahtarları sunucu tarafında · Proje değişiklikleri onay akışından geçer.</footer>
       </main>
     </div>
   );
