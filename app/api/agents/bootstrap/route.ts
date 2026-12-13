@@ -1,6 +1,7 @@
 import { runProviderBootstrap } from "@/lib/ai-room-orchestrator";
 import { consumeRoomRateLimit } from "@/lib/ai-room-memory";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isSameOriginMutation } from "@/lib/http-security";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -8,10 +9,8 @@ export const maxDuration=30;
 
 
 export async function POST(request:Request) {
-  const origin=request.headers.get("origin");
-  if(origin) {
-    try {if(new URL(origin).origin!==new URL(request.url).origin)return Response.json({error:"Bu isteğe izin verilmiyor."},{status:403});}
-    catch {return Response.json({error:"Geçersiz istek kaynağı."},{status:400});}
+  if(!isSameOriginMutation(request)) {
+    return Response.json({error:"Bu istek güvenilir bir aynı-kaynak tarayıcı bağlamından gelmeli."},{status:403});
   }
   try {
     const supabase=await getSupabaseServerClient();
