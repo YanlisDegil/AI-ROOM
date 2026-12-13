@@ -39,6 +39,7 @@ export default function AgentControlPanel() {
   async function introduceRoom() {
     if(testing)return;
     setTesting(true);
+    setProbes([]);
     setMessage("ULTRON çalışma odası tanıtımını gönderiyor; sadece etkin ücretsiz sağlayıcılar test edilecek.");
     try {
       const response=await fetch("/api/agents/bootstrap",{method:"POST"});
