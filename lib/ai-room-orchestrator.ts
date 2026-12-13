@@ -332,7 +332,16 @@ async function requestModel(
   });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    const error = new Error(`${provider.id} HTTP ${response.status}`);
+    const rawDetail = typeof data?.error?.message === "string"
+      ? data.error.message
+      : typeof data?.message === "string"
+        ? data.message
+        : "";
+    const detail = rawDetail
+      .replace(/Bearer\\s+[^\\s]+/gi, "Bearer [gizlendi]")
+      .replace(/(api[_-]?key|token|secret)(["'=:\\s]+)[^\\s,"}]+/gi, "$1$2[gizlendi]")
+      .slice(0, 220);
+    const error = new Error(`${provider.id} HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
     (error as Error & { status?: number }).status = response.status;
     throw error;
   }
@@ -343,8 +352,12 @@ async function requestModel(
 
 function safeError(error: unknown) {
   if (!(error instanceof Error)) return "Bilinmeyen sağlayıcı hatası.";
-  const match = error.message.match(/^([a-z]+) HTTP ([0-9]{3})/i);
-  return match ? match[1] + " HTTP " + match[2] : "Sağlayıcı yanıt vermedi veya zaman aşımına uğradı.";
+  const match = error.message.match(/^([a-z]+) HTTP ([0-9]{3})(?:: (.*))?$/i);
+  if (match) return `${match[1]} HTTP ${match[2]}${match[3] ? `: ${match[3].slice(0, 220)}` : ""}`;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return "Sağlayıcı zaman aşımına uğradı.";
+  return error.message === "Ortak görev süresi doldu."
+    ? error.message
+    : "Sağlayıcı yanıt vermedi veya bağlantı hatası oluştu.";
 }
 
 function emit(onEvent: ((event: RoomEvent) => void) | undefined, event: RoomEvent) {
@@ -490,8 +503,8 @@ async function synthesizeAnswer(
     ultron?.output ? "## ULTRON'un planı\n" + ultron.output : "",
     planner?.output ? "## Plan\n" + planner.output : "",
     coder?.output ? "## Çözüm\n" + coder.output : "",
-    reviewer?.output ? "## İnceleme\n" + reviewer.output : "## İnceleme\nReviewer yanıt veremedi.",
-    tester?.output ? "## Test kontrolü\n" + tester.output : "## Test kontrolü\nTester yanıt veremedi."
+    reviewer?.output ? "## İnceleme\\n" + reviewer.output : "## İnceleme\\nReviewer yanıt üretemedi.\\nAyrıntı: " + (reviewer?.error || "Bilinmeyen neden."),
+    tester?.output ? "## Test kontrolü\\n" + tester.output : "## Test kontrolü\\nTester yanıt üretemedi.\\nAyrıntı: " + (tester?.error || "Bilinmeyen neden.")
   ].filter(Boolean);
   return {
     reply: parts.join("\n\n") || "Şu anda kullanılabilir sağlayıcı yanıt vermedi. Agents panelinden bağlantı durumlarını kontrol et.",
