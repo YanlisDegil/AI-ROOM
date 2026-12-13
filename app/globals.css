@@ -569,6 +569,8 @@ button:focus-visible, a:focus-visible, input:focus-visible {
 .auth-card>p { color:var(--muted); }
 .auth-error { color:#ff9eaa; }
 .auth-success { color:#83e2bc; }
+.chat-message.assistant { flex-direction:row; }
+.chat-message.assistant .chat-message-content { text-align:left; }
 @media(max-width:760px) {
   .agent-control-grid { grid-template-columns:1fr; }
   .provider-status-row { grid-template-columns:minmax(0,1fr) auto; }
