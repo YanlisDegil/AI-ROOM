@@ -49,6 +49,20 @@ type Candidate = {
   key: string;
 };
 
+type TaskBudget = {
+  remainingCalls: number;
+  remainingOutputTokens: number;
+};
+
+function createTaskBudget(): TaskBudget {
+  const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 8;
+  const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 8000;
+  return {
+    remainingCalls: Math.max(1, Math.min(12, Math.floor(configuredCalls))),
+    remainingOutputTokens: Math.max(512, Math.min(12000, Math.floor(configuredTokens)))
+  };
+}
+
 const REQUEST_TIMEOUT_MS = 12_000;
 const PROVIDER_COOLDOWN_MS = 30_000;
 const providerCooldowns = new Map<ProviderId, number>();
@@ -566,7 +580,8 @@ async function runAgent(
   onEvent?: (event: RoomEvent) => void,
   maxAttempts = 2,
   deadlineAt?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  budget?: TaskBudget
 ): Promise<AgentRun> {
   const started = Date.now();
   // Candidate selection is independent per agent; failure in one role never blocks another.
@@ -599,12 +614,22 @@ async function runAgent(
       detail: candidate.provider.label + " üzerinden çalışıyor."
     });
     const attemptStartedAt = Date.now();
+    const requestedTokens = agent === "ULTRON" ? 1200 : 1000;
+    if (budget && (budget.remainingCalls <= 0 || budget.remainingOutputTokens < 128)) {
+      lastError = "Görev için belirlenen sağlayıcı çağrısı veya çıktı token bütçesi tükendi.";
+      break;
+    }
+    const outputTokens = budget ? Math.min(requestedTokens, budget.remainingOutputTokens) : requestedTokens;
+    if (budget) {
+      budget.remainingCalls -= 1;
+      budget.remainingOutputTokens -= outputTokens;
+    }
     try {
       const result = await requestModel(
         candidate,
         ROOM_INTRO + "\n\nROL TALİMATI:\n" + roleInstructions[agent],
         prompt,
-        agent === "ULTRON" ? 1200 : 1000,
+        outputTokens,
         reasoning,
         attachments,
         deadlineAt,
@@ -684,7 +709,8 @@ async function synthesizeAnswer(
   reasoning: ReasoningLevel,
   onEvent?: (event: RoomEvent) => void,
   deadlineAt?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  budget?: TaskBudget
 ) {
   const candidates = getCandidates("ULTRON").slice(0, 2);
   const [ultron, planner, coder, reviewer, tester] = runs;
@@ -709,6 +735,12 @@ async function synthesizeAnswer(
     const candidate = candidates[index];
     const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, 9_000);
     if (timeoutMs < 500) break;
+    if (budget && (budget.remainingCalls <= 0 || budget.remainingOutputTokens < 128)) break;
+    const outputTokens = budget ? Math.min(1800, budget.remainingOutputTokens) : 1800;
+    if (budget) {
+      budget.remainingCalls -= 1;
+      budget.remainingOutputTokens -= outputTokens;
+    }
     emit(onEvent, {
       type: "provider",
       agent: "ULTRON",
@@ -723,7 +755,7 @@ async function synthesizeAnswer(
         candidate,
         ROOM_INTRO + "\n\nSen nihai cevap editörüsün. İç düşünce zincirini açıklama; karar ve sonucu sade şekilde sun.",
         prompt,
-        1800,
+        outputTokens,
         reasoning,
         [],
         deadlineAt,
@@ -782,11 +814,12 @@ export async function runRoom(
   // The route reserves the remaining function window for Supabase persistence and stream closure.
   if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
   const startedAt = Date.now();
+  const budget = createTaskBudget();
   // maxDuration is 60s. Keep 8–10 seconds for persistence/stream shutdown after the AI work.
   const roomDeadlineAt = startedAt + 52_000;
   const ultronDeadlineAt = startedAt + 13_000;
   const planningDeadlineAt = startedAt + 27_000;
-  const reviewDeadlineAt = startedAt + 47_000;
+  const reviewDeadlineAt = startedAt + 42_000;
   const finalDeadlineAt = Math.min(roomDeadlineAt, startedAt + 50_000);
   const sharedContext = formatHistory(history);
   const base = [
@@ -800,7 +833,7 @@ export async function runRoom(
   const ultron = await runAgent(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
-    reasoning, attachments, onEvent, 2, ultronDeadlineAt, signal
+    reasoning, attachments, onEvent, 2, ultronDeadlineAt, signal, budget
   );
 
   emit(onEvent, { type: "phase", phase: "Planner ve Coder görevleri paralel hazırlıyor" });
@@ -809,7 +842,7 @@ export async function runRoom(
       "Planner",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
         "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal
+      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget
     ),
     runAgent(
       "Coder",
@@ -825,7 +858,7 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği denetle.") +
       "\n\nPLANNER:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal),
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
@@ -834,7 +867,7 @@ export async function runRoom(
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
-  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, finalDeadlineAt, signal);
+  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, finalDeadlineAt, signal, budget);
   const successful = runs.filter((run) => run.status === "completed").length;
   return {
     reply: final.reply,
