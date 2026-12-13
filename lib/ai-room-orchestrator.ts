@@ -54,11 +54,17 @@ type TaskBudget = {
   remainingOutputTokens: number;
 };
 
+const MIN_REQUIRED_AGENT_CALLS = 6; // five agents plus one final synthesis
+const ULTRON_OUTPUT_TOKENS = 1200;
+const AGENT_OUTPUT_TOKENS = 1000;
+const FINAL_OUTPUT_TOKENS = 1800;
+
 function createTaskBudget(): TaskBudget {
   const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 8;
   const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 8000;
   return {
-    remainingCalls: Math.max(1, Math.min(12, Math.floor(configuredCalls))),
+    // Reserve enough calls for at least one attempt from every required stage.
+    remainingCalls: Math.max(MIN_REQUIRED_AGENT_CALLS, Math.min(12, Math.floor(configuredCalls))),
     remainingOutputTokens: Math.max(512, Math.min(12000, Math.floor(configuredTokens)))
   };
 }
@@ -581,7 +587,9 @@ async function runAgent(
   maxAttempts = 2,
   deadlineAt?: number,
   signal?: AbortSignal,
-  budget?: TaskBudget
+  budget?: TaskBudget,
+  reserveCalls = 0,
+  reserveOutputTokens = 0
 ): Promise<AgentRun> {
   const started = Date.now();
   // Candidate selection is independent per agent; failure in one role never blocks another.
@@ -603,7 +611,26 @@ async function runAgent(
     }
 
     const model = modelFor(candidate.provider);
+    const requestedTokens = agent === "ULTRON" ? ULTRON_OUTPUT_TOKENS : AGENT_OUTPUT_TOKENS;
+    if (budget && budget.remainingCalls <= reserveCalls) {
+      lastError = "Sağlayıcı çağrı bütçesi yetersiz: " + budget.remainingCalls +
+        " çağrı kaldı; sonraki ajanlar için " + reserveCalls + " çağrı ayrıldı.";
+      break;
+    }
+    if (budget && budget.remainingOutputTokens < requestedTokens + reserveOutputTokens) {
+      lastError = "Çıktı token bütçesi yetersiz: " + budget.remainingOutputTokens +
+        " token kaldı; bu görev için " + requestedTokens +
+        ", sonraki ajanlar için " + reserveOutputTokens + " token gerekiyor.";
+      break;
+    }
+
+    const outputTokens = requestedTokens;
+    if (budget) {
+      budget.remainingCalls -= 1;
+      budget.remainingOutputTokens -= outputTokens;
+    }
     tried.push(candidate.provider.label);
+    const attemptStartedAt = Date.now();
     emit(onEvent, {
       type: "agent",
       agent,
@@ -613,17 +640,6 @@ async function runAgent(
       model,
       detail: candidate.provider.label + " üzerinden çalışıyor."
     });
-    const attemptStartedAt = Date.now();
-    const requestedTokens = agent === "ULTRON" ? 1200 : 1000;
-    if (budget && (budget.remainingCalls <= 0 || budget.remainingOutputTokens < 128)) {
-      lastError = "Görev için belirlenen sağlayıcı çağrısı veya çıktı token bütçesi tükendi.";
-      break;
-    }
-    const outputTokens = budget ? Math.min(requestedTokens, budget.remainingOutputTokens) : requestedTokens;
-    if (budget) {
-      budget.remainingCalls -= 1;
-      budget.remainingOutputTokens -= outputTokens;
-    }
     try {
       const result = await requestModel(
         candidate,
@@ -736,7 +752,7 @@ async function synthesizeAnswer(
     const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, 9_000);
     if (timeoutMs < 500) break;
     if (budget && (budget.remainingCalls <= 0 || budget.remainingOutputTokens < 128)) break;
-    const outputTokens = budget ? Math.min(1800, budget.remainingOutputTokens) : 1800;
+    const outputTokens = budget ? Math.min(FINAL_OUTPUT_TOKENS, budget.remainingOutputTokens) : FINAL_OUTPUT_TOKENS;
     if (budget) {
       budget.remainingCalls -= 1;
       budget.remainingOutputTokens -= outputTokens;
@@ -833,7 +849,8 @@ export async function runRoom(
   const ultron = await runAgent(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
-    reasoning, attachments, onEvent, 2, ultronDeadlineAt, signal, budget
+    reasoning, attachments, onEvent, 2, ultronDeadlineAt, signal, budget,
+    5, 4 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
   );
 
   emit(onEvent, { type: "phase", phase: "Planner ve Coder görevleri paralel hazırlıyor" });
@@ -842,13 +859,15 @@ export async function runRoom(
       "Planner",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
         "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget
+      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget,
+      4, 3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
     ),
     runAgent(
       "Coder",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
         "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget
+      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget,
+      4, 3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
     )
   ]);
 
@@ -858,12 +877,14 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği denetle.") +
       "\n\nPLANNER:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget),
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget,
+      2, AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget)
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget,
+      1, FINAL_OUTPUT_TOKENS)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
