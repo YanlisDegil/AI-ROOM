@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 type Provider = {
-  id:string;label:string;configured:boolean;configuredEnvKey:string|null;expectedEnvKeys:string[];enabled:boolean;
+  id:string;label:string;configured:boolean;configuredEnvKey:string|null;configuredEnvKeys:string[];expectedEnvKeys:string[];enabled:boolean;
   costClass:"free-tier"|"potentially-paid";model:string;roleAssignments:string[];
 };
 type Probe = {id:string;label:string;status:"online"|"error";model:string;durationMs?:number;error?:string};
@@ -98,7 +98,7 @@ export default function AgentControlPanel() {
         const status=probe?.status==="online"?"Bağlantı başarılı":probe?.status==="error"?"Bağlantı hatası":!provider.configured?"Anahtar yok":!provider.enabled?"Ücretli kullanım kapalı":"Anahtar tanımlı · test bekliyor";
         const state=probe?.status==="online"?"online":probe?.status==="error"?"offline":"pending";
         return <div className="provider-status-row" key={provider.id}>
-          <div className="provider-status-main"><strong>{provider.label}</strong><span>{provider.model} · {provider.costClass==="potentially-paid"?"Ücretli olabilir":"Ücretsiz kota olabilir"}</span><small>{provider.configured?(`Algılanan değişken: ${provider.configuredEnvKey}`):(`Beklenen Vercel değişkeni: ${provider.expectedEnvKeys.join(" veya ")}`)}</small></div>
+          <div className="provider-status-main"><strong>{provider.label}</strong><span>{provider.model} · {provider.costClass==="potentially-paid"?"Ücretli olabilir":"Ücretsiz kota olabilir"}</span><small>{provider.configured?(`Algılanan değişken(ler): ${provider.configuredEnvKeys.join(", ")}`):(`Beklenen Vercel değişkeni: ${provider.expectedEnvKeys.join(" veya ")}`)}</small></div>
           <div className={`live-state ${state}`}>{status}</div>
           {probe?.durationMs!==undefined&&<small>{probe.durationMs} ms</small>}
           {probe?.error&&<small className="provider-error" role="status" title={probe.error}>Tanılama: {probe.error}</small>}
