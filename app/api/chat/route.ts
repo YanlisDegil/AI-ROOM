@@ -45,7 +45,14 @@ async function readBoundedRequest(request:Request,maxBytes:number):Promise<Reque
   } finally {
     reader.releaseLock();
   }
-  return new Request(request.url,{method:"POST",headers:request.headers,body:new Blob(chunks)});
+  const bodyBuffer=new ArrayBuffer(total);
+  const bodyView=new Uint8Array(bodyBuffer);
+  let offset=0;
+  for(const chunk of chunks) {
+    bodyView.set(chunk,offset);
+    offset+=chunk.byteLength;
+  }
+  return new Request(request.url,{method:"POST",headers:request.headers,body:new Blob([bodyBuffer])});
 }
 
 async function readAttachments(files:File[]):Promise<RoomAttachment[]> {
