@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { runRoom, type ReasoningLevel, type RoomAttachment } from "@/lib/ai-room-orchestrator";
 import { consumeRoomRateLimit, ensureRoomSession, loadRoomHistory, saveAgentRuns, saveRoomMessage } from "@/lib/ai-room-memory";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isSameOriginMutation } from "@/lib/http-security";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 export const maxDuration=60;
+
+const MAX_REQUEST_BYTES = 4.5 * 1024 * 1024;
 
 function json(data:unknown,status=200) {
   return Response.json(data,{status,headers:{"Cache-Control":"no-store, max-age=0"}});
@@ -56,17 +59,17 @@ export async function GET(request:Request) {
 }
 
 export async function POST(request:Request) {
-  const origin=request.headers.get("origin");
-  if(origin) {
-    try {if(new URL(origin).origin!==new URL(request.url).origin)return json({error:"Bu isteğe izin verilmiyor."},403);}
-    catch {return json({error:"Geçersiz istek kaynağı."},400);}
-  }
+  if(!isSameOriginMutation(request)) return json({error:"Bu istek güvenilir bir aynı-kaynak tarayıcı bağlamından gelmeli."},403);
+  const contentLength=Number(request.headers.get("content-length")||0);
+  if(contentLength>MAX_REQUEST_BYTES) return json({error:"İstek gövdesi 4,5 MB sınırını aşıyor."},413);
   let auth: Awaited<ReturnType<typeof getAuthContext>>;
   try { auth=await getAuthContext(); }
   catch { return json({error:"Oturum doğrulanırken sunucu hatası oluştu. Biraz sonra tekrar dene."},503); }
   if(!auth) return json({error:"Mesaj göndermek için hesabına giriş yapmalısın."},401);
 
   const contentType=request.headers.get("content-type")||"";
+  if(!contentType.includes("application/json")&&!contentType.includes("multipart/form-data"))
+    return json({error:"Desteklenmeyen içerik türü."},415);
   let rawMessage:unknown="";
   let rawSessionId:unknown="";
   let rawReasoning:unknown="medium";
@@ -121,23 +124,34 @@ export async function POST(request:Request) {
 
   const requestId=randomUUID();
   const encoder=new TextEncoder();
+  const abortController=new AbortController();
+  const abortFromRequest=()=>abortController.abort(request.signal.reason);
+  if(request.signal.aborted) abortFromRequest();
+  else request.signal.addEventListener("abort",abortFromRequest,{once:true});
   const stream=new ReadableStream<Uint8Array>({
     start(controller) {
       const send=(payload:unknown)=>{try{controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));}catch{}};
       void (async()=>{
         try {
           send({type:"phase",phase:"İstek ULTRON'a iletildi",requestId,startedAt:Date.now()});
-          const result=await runRoom(message,history,reasoning,attachments,send);
+          const result=await runRoom(message,history,reasoning,attachments,send,abortController.signal);
+          if(abortController.signal.aborted) return;
           let memorySaved=true;
           try {
             await saveAgentRuns(auth.supabase,sessionId,auth.user.id,requestId,result.agentOutputs);
-            await saveRoomMessage(auth.supabase,sessionId,auth.user.id,"assistant",result.reply);
+            if(!abortController.signal.aborted) await saveRoomMessage(auth.supabase,sessionId,auth.user.id,"assistant",result.reply);
           } catch {memorySaved=false;}
-          send({type:"complete",...result,requestId,memorySaved,finishedAt:Date.now()});
+          if(!abortController.signal.aborted) send({type:"complete",...result,requestId,memorySaved,finishedAt:Date.now()});
         } catch(error) {
-          send({type:"error",message:error instanceof Error?error.message:"ULTRON işlemi tamamlayamadı.",requestId});
-        } finally {try {controller.close();} catch { /* Client may have closed the stream. */ }}
+          if(!abortController.signal.aborted) send({type:"error",message:error instanceof Error?error.message:"ULTRON işlemi tamamlayamadı.",requestId});
+        } finally {
+          request.signal.removeEventListener("abort",abortFromRequest);
+          if(!abortController.signal.aborted) { try { controller.close(); } catch { /* Stream already closed. */ } }
+        }
       })();
+    },
+    cancel() {
+      abortController.abort(new DOMException("İstemci akışı kapattı.","AbortError"));
     }
   });
   return new Response(stream,{headers:{
