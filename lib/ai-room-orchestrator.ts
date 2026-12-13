@@ -159,11 +159,13 @@ const providers: ProviderConfig[] = [
 ];
 
 const rolePriority: Record<AgentId, ProviderId[]> = {
-  ULTRON: ["gemini", "openrouter", "groq", "deepseek", "openai", "ollama"],
-  Planner: ["gemini", "openrouter", "groq", "deepseek", "openai", "ollama"],
-  Coder: ["openrouter", "gemini", "groq", "deepseek", "openai", "ollama"],
-  Reviewer: ["gemini", "openrouter", "groq", "deepseek", "openai", "ollama"],
-  Tester: ["openrouter", "gemini", "groq", "deepseek", "ollama", "openai"]
+  // Spread primary work across providers when they are configured and explicitly enabled.
+  // Missing or disabled providers are filtered out before each role starts.
+  ULTRON: ["gemini", "groq", "openrouter", "deepseek", "openai", "ollama"],
+  Planner: ["groq", "deepseek", "gemini", "openrouter", "ollama", "openai"],
+  Coder: ["deepseek", "groq", "openrouter", "gemini", "ollama", "openai"],
+  Reviewer: ["openai", "deepseek", "gemini", "openrouter", "groq", "ollama"],
+  Tester: ["ollama", "groq", "openrouter", "gemini", "deepseek", "openai"]
 };
 
 export const ROOM_INTRO = `
