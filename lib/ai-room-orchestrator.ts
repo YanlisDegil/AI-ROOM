@@ -55,13 +55,14 @@ type TaskBudget = {
 };
 
 const MIN_REQUIRED_AGENT_CALLS = 6; // five agents plus one final synthesis
-const ULTRON_OUTPUT_TOKENS = 1200;
-const AGENT_OUTPUT_TOKENS = 1000;
-const FINAL_OUTPUT_TOKENS = 1800;
+// Keep the multi-agent workflow useful while reducing single-provider token consumption.
+const ULTRON_OUTPUT_TOKENS = 600;
+const AGENT_OUTPUT_TOKENS = 600;
+const FINAL_OUTPUT_TOKENS = 1000;
 
 function createTaskBudget(): TaskBudget {
-  const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 8;
-  const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 8000;
+  const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 7;
+  const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 5000;
   return {
     // Reserve enough calls for at least one attempt from every required stage.
     remainingCalls: Math.max(MIN_REQUIRED_AGENT_CALLS, Math.min(12, Math.floor(configuredCalls))),
@@ -130,7 +131,7 @@ const providers: ProviderConfig[] = [
     label: "DeepSeek",
     envKeys: ["DeepSeek", "DEEPSEEK_API_KEY"],
     modelEnv: "DEEPSEEK_MODEL",
-    defaultModel: "",
+    defaultModel: "deepseek-flash",
     endpoint: "https://api.deepseek.com/chat/completions",
     protocol: "chat",
     costClass: "potentially-paid"
@@ -140,7 +141,7 @@ const providers: ProviderConfig[] = [
     label: "OpenAI API",
     envKeys: ["CHATGPT", "OPENAI_API_KEY"],
     modelEnv: "OPENAI_MODEL",
-    defaultModel: "",
+    defaultModel: "gpt-6-luna",
     endpoint: "https://api.openai.com/v1/responses",
     protocol: "responses",
     costClass: "potentially-paid"
@@ -150,7 +151,7 @@ const providers: ProviderConfig[] = [
     label: "Ollama Cloud",
     envKeys: ["ollama", "OLLAMA_API_KEY"],
     modelEnv: "OLLAMA_MODEL",
-    defaultModel: "",
+    defaultModel: "gpt-oss:20b",
     endpoint: "https://ollama.com/v1/chat/completions",
     protocol: "chat",
     costClass: "potentially-paid"
@@ -206,12 +207,22 @@ function isProviderAllowed(provider: ProviderConfig) {
   return provider.costClass === "free-tier" || paidProvidersEnabled();
 }
 
+const providerKeyCursors = new Map<ProviderId, number>();
+
 function configuredKey(provider: ProviderConfig) {
-  for (const envKey of provider.envKeys) {
-    const value = envValue(envKey);
-    if (value) return value;
+  const available = provider.envKeys
+    .map((name) => ({ name, value: envValue(name) }))
+    .filter((entry) => Boolean(entry.value));
+  if (!available.length) return "";
+
+  // OPENROUTER and OpenRouter2 are credentials for the same provider.
+  // Rotate across configured keys instead of always choosing the first alias.
+  if (provider.id === "openrouter" && available.length > 1) {
+    const cursor = providerKeyCursors.get(provider.id) || 0;
+    providerKeyCursors.set(provider.id, (cursor + 1) % available.length);
+    return available[cursor % available.length].value;
   }
-  return "";
+  return available[0].value;
 }
 
 function modelFor(provider: ProviderConfig) {
@@ -272,6 +283,7 @@ export function getProviderInventory() {
       label: provider.label,
       configured: Boolean(configuredEnvKey),
       configuredEnvKey,
+      configuredEnvKeys: provider.envKeys.filter((name) => Boolean(envValue(name))),
       expectedEnvKeys: provider.envKeys,
       enabled: isProviderAllowed(provider),
       cooldownMs: Math.max(0, (providerCooldowns.get(provider.id) || 0) - Date.now()),
