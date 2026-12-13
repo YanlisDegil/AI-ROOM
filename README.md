@@ -35,7 +35,7 @@ In Supabase Auth settings, configure the Site URL and Redirect URLs for the prod
 ## Live View and attachments
 The Live View is an original SVG/CSS isometric office with ULTRON in the centre and agent workstations. UI states are driven by the server-sent task event stream. The ULTRON avatar is original SVG/CSS artwork, not copied film imagery.
 
-Supported attachments: PNG/JPEG/WebP/GIF images, PDFs, text, and common source/config files. Maximum five attachments, total 3 MB, each 2 MB. Images/PDF are sent to Gemini for multimodal processing. Executable binaries, app packages, and archives are not executed or unpacked. Do not upload secrets or sensitive material; free-tier provider data-use terms may differ.
+Supported attachments: PNG/JPEG/WebP/GIF images, PDFs, text, and common source/config files. Maximum five attachments, total 3 MB, each 2 MB. Images/PDF are sent to Gemini for multimodal processing. The message text and attachment names are kept in chat history; binary file contents are processed for the current request and are not persisted in chat history. Executable binaries, app packages, and archives are not executed or unpacked. Do not upload secrets or sensitive material; free-tier provider data-use terms may differ.
 
 The thinking selector has four levels. Providers without native reasoning controls receive matching instruction intensity; this does not guarantee identical internal reasoning modes.
 

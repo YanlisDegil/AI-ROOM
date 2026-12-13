@@ -472,7 +472,7 @@ export default function Home() {
           <div className="auth-brand"><UltronAvatar size="medium" active /><div><span>AI ROOM</span><small>ULTRON COMMAND SYSTEM</small></div></div>
           <div className="auth-kicker">GÜVENLİ ÇALIŞMA ALANI</div>
           <h1>{authMode === "signin" ? "Komuta odasına giriş" : "Hesabını oluştur"}</h1>
-          <p>Eski sohbetlerin, dosya geçmişin ve çalışma odaların hesabınla eşleştirilir.</p>
+          <p>Eski sohbetlerin ve çalışma odaların hesabınla eşleştirilir. Eklenen dosyaların içeriği yalnızca ilgili istekte işlenir.</p>
           {authError && <div className="auth-error" role="alert" aria-live="polite">{authError}</div>}
           <form onSubmit={submitAuth} className="auth-form">
             <label>E-posta<input type="email" autoComplete="email" required value={authEmail} onChange={(e)=>setAuthEmail(e.target.value)} placeholder="ornek@mail.com" /></label>
@@ -664,7 +664,7 @@ export default function Home() {
                     </button>
                   </div>
                 </div>
-                <div className="composer-disclaimer">ULTRON yanıtı; Planner, Coder, Reviewer ve Tester çıktıları birleştirilerek hazırlanır. Dosyalar görev sırasında sağlayıcıya gönderilir.</div>
+                <div className="composer-disclaimer">ULTRON yanıtı; Planner, Coder, Reviewer ve Tester çıktıları birleştirilerek hazırlanır. Dosya içeriği yalnızca ilgili istekte sağlayıcıya gönderilir; geçmişte dosya adı saklanır.</div>
               </form>
             </div>
           </section>
