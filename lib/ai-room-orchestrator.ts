@@ -470,7 +470,7 @@ function safeError(error: unknown) {
   return "Sağlayıcı bağlantı hatası (" + String(code).slice(0, 48) + ").";
 }
 
-function emit(function emit(onEvent: ((event: RoomEvent) => void) | undefined, event: RoomEvent) {
+function emit(onEvent: ((event: RoomEvent) => void) | undefined, event: RoomEvent) {
   try { onEvent?.(event); } catch { /* UI disconnect must not cancel the AI task. */ }
 }
 
@@ -568,7 +568,7 @@ async function runAgent(
   return failed;
 }
 
-function formatHistory(function formatHistory(history: Array<{ role: string; text: string }>) {
+function formatHistory(history: Array<{ role: string; text: string }>) {
   return history
     .slice(-12)
     .map((item) => `${item.role === "assistant" ? "AI ROOM" : "Kullanıcı"}: ${item.text.slice(0, 1600)}`)
@@ -736,7 +736,7 @@ export async function runRoom(
   };
 }
 
-export async function runProviderBootstrap(export async function runProviderBootstrap() {
+export async function runProviderBootstrap() {
   const enabled = providers.filter((provider) => isProviderAllowed(provider) && configuredKey(provider) && modelFor(provider));
   return Promise.all(enabled.map(async (provider) => {
     const started = Date.now();
