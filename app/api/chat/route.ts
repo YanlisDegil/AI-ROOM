@@ -26,6 +26,28 @@ async function getAuthContext() {
   }
   return !data.user?null:{supabase,user:data.user};
 }
+async function readBoundedRequest(request:Request,maxBytes:number):Promise<Request|null> {
+  const reader=request.body?.getReader();
+  if(!reader) return new Request(request.url,{method:"POST",headers:request.headers,body:new Blob([])});
+  const chunks:Uint8Array[]=[];
+  let total=0;
+  try {
+    while(true) {
+      const {value,done}=await reader.read();
+      if(done) break;
+      total+=value.byteLength;
+      if(total>maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new Request(request.url,{method:"POST",headers:request.headers,body:new Blob(chunks)});
+}
+
 async function readAttachments(files:File[]):Promise<RoomAttachment[]> {
   if(files.length>5) throw new Error("Bir mesaja en fazla 5 dosya ekleyebilirsin.");
   if(files.reduce((total,file)=>total+file.size,0)>3*1024*1024) throw new Error("Eklerin toplam boyutu 3 MB sınırını aşamaz.");
@@ -75,14 +97,17 @@ export async function POST(request:Request) {
   let rawReasoning:unknown="medium";
   let uploadedFiles:File[]=[];
 
+  const boundedRequest=await readBoundedRequest(request,MAX_REQUEST_BYTES);
+  if(!boundedRequest) return json({error:"İstek gövdesi 4,5 MB sınırını aşıyor."},413);
+
   try {
     if(contentType.includes("application/json")) {
-      const body=await request.json() as Record<string,unknown>;
+      const body=await boundedRequest.json() as Record<string,unknown>;
       rawMessage=body.message;
       rawSessionId=body.sessionId;
       rawReasoning=body.reasoning??"medium";
     } else {
-      const form=await request.formData();
+      const form=await boundedRequest.formData();
       rawMessage=form.get("message");
       rawSessionId=form.get("sessionId");
       rawReasoning=form.get("reasoning")??"medium";
