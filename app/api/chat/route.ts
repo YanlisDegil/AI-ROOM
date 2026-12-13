@@ -100,6 +100,12 @@ export async function POST(request:Request) {
   try { auth=await getAuthContext(); }
   catch { return json({error:"Oturum doğrulanırken sunucu hatası oluştu. Biraz sonra tekrar dene."},503); }
   if(!auth) return json({error:"Mesaj göndermek için hesabına giriş yapmalısın."},401);
+  try {
+    const allowed=await consumeRoomRateLimit(auth.supabase);
+    if(!allowed)return json({error:"İstek sınırına ulaşıldı. Bir dakika sonra tekrar dene."},429);
+  } catch(error) {
+    return json({error:error instanceof Error?error.message:"İstek limiti kontrol edilemedi."},503);
+  }
 
   const contentType=request.headers.get("content-type")||"";
   if(!contentType.includes("application/json")&&!contentType.includes("multipart/form-data"))
@@ -151,8 +157,6 @@ export async function POST(request:Request) {
 
   let history:Array<{role:"user"|"assistant";text:string}>=[];
   try {
-    const allowed=await consumeRoomRateLimit(auth.supabase);
-    if(!allowed)return json({error:"İstek sınırına ulaşıldı. Bir dakika sonra tekrar dene."},429);
     await ensureRoomSession(auth.supabase,sessionId,auth.user.id);
     history=await loadRoomHistory(auth.supabase,sessionId,auth.user.id);
     const summary=attachments.length?"\n\n[Ekler: "+attachments.map(item=>item.name).join(", ")+"]":"";
