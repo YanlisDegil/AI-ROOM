@@ -49,24 +49,53 @@ type Candidate = {
   key: string;
 };
 
+type BudgetStage = AgentId | "FINAL";
+
 type TaskBudget = {
   remainingCalls: number;
   remainingOutputTokens: number;
+  // Each stage owns its retry slots; parallel agents cannot consume one another's allowance.
+  remainingStageCalls: Record<BudgetStage, number>;
 };
 
 const MIN_REQUIRED_AGENT_CALLS = 6; // five agents plus one final synthesis
-// Keep the multi-agent workflow useful while reducing single-provider token consumption.
+// Keep each completion compact, but leave room for provider fallbacks.
 const ULTRON_OUTPUT_TOKENS = 600;
 const AGENT_OUTPUT_TOKENS = 600;
 const FINAL_OUTPUT_TOKENS = 1000;
+const MIN_REQUIRED_OUTPUT_TOKENS =
+  ULTRON_OUTPUT_TOKENS + 4 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS;
 
 function createTaskBudget(): TaskBudget {
-  const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 7;
-  const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 5000;
+  const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 12;
+  const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 9000;
+  const totalCalls = Math.max(MIN_REQUIRED_AGENT_CALLS, Math.min(12, Math.floor(configuredCalls)));
+  const remainingStageCalls: Record<BudgetStage, number> = {
+    ULTRON: 1,
+    Planner: 1,
+    Coder: 1,
+    Reviewer: 1,
+    Tester: 1,
+    FINAL: 1
+  };
+
+  // Distribute extra calls as isolated fallback slots. Prioritize Reviewer and Tester,
+  // whose independent checks must survive a single provider outage.
+  let extraCalls = totalCalls - MIN_REQUIRED_AGENT_CALLS;
+  const retryOrder: BudgetStage[] = ["Reviewer", "Tester", "ULTRON", "Planner", "Coder", "FINAL"];
+  for (const stage of retryOrder) {
+    if (extraCalls <= 0) break;
+    remainingStageCalls[stage] += 1;
+    extraCalls -= 1;
+  }
+
   return {
-    // Reserve enough calls for at least one attempt from every required stage.
-    remainingCalls: Math.max(MIN_REQUIRED_AGENT_CALLS, Math.min(12, Math.floor(configuredCalls))),
-    remainingOutputTokens: Math.max(512, Math.min(12000, Math.floor(configuredTokens)))
+    remainingCalls: totalCalls,
+    remainingOutputTokens: Math.max(
+      MIN_REQUIRED_OUTPUT_TOKENS,
+      Math.min(12000, Math.floor(configuredTokens))
+    ),
+    remainingStageCalls
   };
 }
 
@@ -602,7 +631,6 @@ async function runAgent(
   deadlineAt?: number,
   signal?: AbortSignal,
   budget?: TaskBudget,
-  reserveCalls = 0,
   reserveOutputTokens = 0
 ): Promise<AgentRun> {
   const started = Date.now();
@@ -626,9 +654,9 @@ async function runAgent(
 
     const model = modelFor(candidate.provider);
     const requestedTokens = agent === "ULTRON" ? ULTRON_OUTPUT_TOKENS : AGENT_OUTPUT_TOKENS;
-    if (budget && budget.remainingCalls <= reserveCalls) {
-      lastError = "Sağlayıcı çağrı bütçesi yetersiz: " + budget.remainingCalls +
-        " çağrı kaldı; sonraki ajanlar için " + reserveCalls + " çağrı ayrıldı.";
+    if (budget && (budget.remainingCalls <= 0 || budget.remainingStageCalls[agent] <= 0)) {
+      lastError = "Sağlayıcı çağrı bütçesi yetersiz: " + agent +
+        " ajanının ayrılmış çağrı hakkı tükendi.";
       break;
     }
     if (budget && budget.remainingOutputTokens < requestedTokens + reserveOutputTokens) {
@@ -641,6 +669,7 @@ async function runAgent(
     const outputTokens = requestedTokens;
     if (budget) {
       budget.remainingCalls -= 1;
+      budget.remainingStageCalls[agent] -= 1;
       budget.remainingOutputTokens -= outputTokens;
     }
     tried.push(candidate.provider.label);
@@ -765,10 +794,15 @@ async function synthesizeAnswer(
     const candidate = candidates[index];
     const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, 9_000);
     if (timeoutMs < 500) break;
-    if (budget && (budget.remainingCalls <= 0 || budget.remainingOutputTokens < 128)) break;
+    if (budget && (
+      budget.remainingCalls <= 0 ||
+      budget.remainingStageCalls.FINAL <= 0 ||
+      budget.remainingOutputTokens < 128
+    )) break;
     const outputTokens = budget ? Math.min(FINAL_OUTPUT_TOKENS, budget.remainingOutputTokens) : FINAL_OUTPUT_TOKENS;
     if (budget) {
       budget.remainingCalls -= 1;
+      budget.remainingStageCalls.FINAL -= 1;
       budget.remainingOutputTokens -= outputTokens;
     }
     emit(onEvent, {
@@ -864,7 +898,7 @@ export async function runRoom(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
     reasoning, attachments, onEvent, 2, ultronDeadlineAt, signal, budget,
-    5, 4 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
+    4 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
   );
 
   emit(onEvent, { type: "phase", phase: "Planner ve Coder görevleri paralel hazırlıyor" });
@@ -874,14 +908,14 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
         "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
       reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget,
-      4, 3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
+      3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
     ),
     runAgent(
       "Coder",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
         "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
       reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget,
-      4, 3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
+      3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
     )
   ]);
 
@@ -892,13 +926,13 @@ export async function runRoom(
       "\n\nPLANNER:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
       reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget,
-      2, AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS),
+      AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
       reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget,
-      1, FINAL_OUTPUT_TOKENS)
+      FINAL_OUTPUT_TOKENS)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
