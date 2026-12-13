@@ -530,7 +530,12 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   .integration-row{grid-template-columns:1fr}.integration-row small{grid-column:1}
 }
 @media(prefers-reduced-motion:reduce){
-  .ultron-ring,.ultron-avatar.is-active .ultron-aura,.ultron-avatar.is-active .ultron-scanline,.thinking-dots i,.thinking-track span{animation:none!important}
+  *,*::before,*::after{
+    scroll-behavior:auto!important;
+    animation-duration:0.01ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:0.01ms!important;
+  }
 }
 
 
