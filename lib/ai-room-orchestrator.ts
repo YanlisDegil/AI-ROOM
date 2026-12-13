@@ -56,10 +56,10 @@ const providerCooldowns = new Map<ProviderId, number>();
 function getAttemptTimeoutMs(deadlineAt: number | undefined, attemptIndex: number, attemptCount: number, capMs = REQUEST_TIMEOUT_MS) {
   const remainingMs = deadlineAt === undefined ? capMs : deadlineAt - Date.now();
   if (remainingMs <= 0) return 0;
-  const reserveMs = attemptIndex < attemptCount - 1
-    ? Math.min(3_500, Math.max(1_500, Math.floor(remainingMs * 0.35)))
-    : 0;
-  return Math.max(0, Math.min(capMs, remainingMs - reserveMs));
+  const attemptsRemaining = Math.max(1, attemptCount - attemptIndex);
+  const fairShareMs = Math.floor(remainingMs / attemptsRemaining);
+  const safetyMarginMs = attemptsRemaining > 1 ? 300 : 150;
+  return Math.max(0, Math.min(capMs, fairShareMs - safetyMarginMs));
 }
 
 function rememberProviderFailure(provider: ProviderConfig, error: unknown) {
@@ -199,8 +199,7 @@ function modelFor(provider: ProviderConfig) {
 
 function getCandidates(
   agent: AgentId,
-  attachments: RoomAttachment[] = [],
-  excludedProviders: ReadonlySet<ProviderId> = new Set()
+  attachments: RoomAttachment[] = []
 ): Candidate[] {
   const result: Candidate[] = [];
   const needsGeminiBinary = attachments.some((item) => item.kind === "pdf");
@@ -208,26 +207,21 @@ function getCandidates(
     const provider = providers.find((item) => item.id === id);
     if (!provider || !isProviderAllowed(provider)) continue;
     if (needsGeminiBinary && provider.id !== "gemini") continue;
-    if (excludedProviders.has(provider.id)) continue;
     const key = configuredKey(provider);
     const model = modelFor(provider);
     if (!key || !model) continue;
     result.push({ provider, key });
   }
 
+  // Cooldown is a preference, not a hard exclusion: every independent agent gets its
+  // own provider attempts. Healthy providers are tried first; cooling providers remain
+  // available as half-open fallbacks so one agent's failure cannot starve later agents.
   const now = Date.now();
-  const ready = result.filter((candidate) => (providerCooldowns.get(candidate.provider.id) || 0) <= now);
-  if (ready.length) return ready;
-
-  // If every configured provider is cooling down, do not misreport "no provider configured".
-  // Let exactly one earliest-recovery provider perform a half-open probe for this agent.
-  const nextProbe = result
-    .slice()
-    .sort((a, b) =>
-      (providerCooldowns.get(a.provider.id) || 0) -
-      (providerCooldowns.get(b.provider.id) || 0)
-    )[0];
-  return nextProbe ? [nextProbe] : [];
+  return result.sort((a, b) => {
+    const aCooling = (providerCooldowns.get(a.provider.id) || 0) > now;
+    const bCooling = (providerCooldowns.get(b.provider.id) || 0) > now;
+    return Number(aCooling) - Number(bCooling);
+  });
 }
 
 function describeCandidateAvailability(
@@ -519,11 +513,13 @@ async function runAgent(
   attachments: RoomAttachment[],
   onEvent?: (event: RoomEvent) => void,
   maxAttempts = 2,
-  deadlineAt?: number,
-  excludedProviders: Set<ProviderId> = new Set()
+  deadlineAt?: number
 ): Promise<AgentRun> {
   const started = Date.now();
-  const candidates = getCandidates(agent, attachments, excludedProviders).slice(0, Math.min(2, maxAttempts));
+  // Failures belong to this agent only. Never let ULTRON/Planner errors remove providers
+  // from the Reviewer or Tester candidate lists.
+  const excludedProviders = new Set<ProviderId>();
+  const candidates = getCandidates(agent, attachments).slice(0, Math.min(2, maxAttempts));
   const tried: string[] = [];
   let lastError = candidates.length
     ? "Uygun sağlayıcı denemesi bekleniyor."
@@ -586,6 +582,16 @@ async function runAgent(
       lastError = safeError(error);
       excludedProviders.add(candidate.provider.id);
       rememberProviderFailure(candidate.provider, error);
+      const providerError = error as { code?: string; status?: number; retryable?: boolean };
+      console.warn("[AI_ROOM_PROVIDER_FAILURE]", {
+        agent,
+        provider: candidate.provider.id,
+        model,
+        code: providerError.code || (error instanceof Error ? error.name : "UNKNOWN"),
+        status: providerError.status || null,
+        retryable: providerError.retryable ?? null,
+        durationMs: Date.now() - started
+      });
       emit(onEvent, {
         type: "provider",
         agent,
@@ -720,7 +726,6 @@ export async function runRoom(
   const planningDeadlineAt = startedAt + 23_000;
   const reviewDeadlineAt = startedAt + 35_000;
   const finalDeadlineAt = Math.min(roomDeadlineAt, startedAt + 44_000);
-  const unavailableProviders = new Set<ProviderId>();
   const sharedContext = formatHistory(history);
   const base = [
     "ORTAK SOHBET GEÇMİŞİ:", sharedContext || "(Yeni konuşma)",
@@ -733,7 +738,7 @@ export async function runRoom(
   const ultron = await runAgent(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
-    reasoning, attachments, onEvent, 2, ultronDeadlineAt, unavailableProviders
+    reasoning, attachments, onEvent, 2, ultronDeadlineAt
   );
 
   emit(onEvent, { type: "phase", phase: "Planner ve Coder görevleri paralel hazırlıyor" });
@@ -742,13 +747,13 @@ export async function runRoom(
       "Planner",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
         "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt, unavailableProviders
+      reasoning, attachments, onEvent, 2, planningDeadlineAt
     ),
     runAgent(
       "Coder",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
         "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt, unavailableProviders
+      reasoning, attachments, onEvent, 2, planningDeadlineAt
     )
   ]);
 
@@ -758,12 +763,12 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği denetle.") +
       "\n\nPLANNER:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt, unavailableProviders),
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt, unavailableProviders)
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
