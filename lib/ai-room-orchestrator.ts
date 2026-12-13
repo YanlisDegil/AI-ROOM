@@ -226,8 +226,7 @@ function getCandidates(
 
 function describeCandidateAvailability(
   agent: AgentId,
-  attachments: RoomAttachment[],
-  excludedProviders: ReadonlySet<ProviderId>
+  attachments: RoomAttachment[]
 ) {
   const needsGeminiBinary = attachments.some((item) => item.kind === "pdf");
   const reasons = rolePriority[agent].map((id) => {
@@ -237,9 +236,6 @@ function describeCandidateAvailability(
     if (!isProviderAllowed(provider)) return provider.label + ": ücretli sağlayıcı izni kapalı";
     if (!configuredKey(provider)) return provider.label + ": API anahtarı tanımlı değil (" + provider.envKeys.join(" / ") + ")";
     if (!modelFor(provider)) return provider.label + ": model kimliği tanımlı değil";
-    if (excludedProviders.has(provider.id)) return provider.label + ": bu istekte önceki denemede başarısız oldu";
-    const remaining = Math.max(0, (providerCooldowns.get(provider.id) || 0) - Date.now());
-    if (remaining > 0) return provider.label + ": geçici devre kesici beklemesi (" + Math.ceil(remaining / 1000) + " sn)";
     return provider.label + ": uygun";
   }).filter(Boolean);
   return reasons.length
@@ -516,14 +512,12 @@ async function runAgent(
   deadlineAt?: number
 ): Promise<AgentRun> {
   const started = Date.now();
-  // Failures belong to this agent only. Never let ULTRON/Planner errors remove providers
-  // from the Reviewer or Tester candidate lists.
-  const excludedProviders = new Set<ProviderId>();
+  // Candidate selection is independent per agent; failure in one role never blocks another.
   const candidates = getCandidates(agent, attachments).slice(0, Math.min(2, maxAttempts));
   const tried: string[] = [];
   let lastError = candidates.length
     ? "Uygun sağlayıcı denemesi bekleniyor."
-    : describeCandidateAvailability(agent, attachments, excludedProviders);
+    : describeCandidateAvailability(agent, attachments);
 
   emit(onEvent, { type: "agent", agent, status: "queued", detail: "Görev sıraya alındı." });
   for (let index = 0; index < candidates.length; index++) {
@@ -580,7 +574,6 @@ async function runAgent(
       return run;
     } catch (error) {
       lastError = safeError(error);
-      excludedProviders.add(candidate.provider.id);
       rememberProviderFailure(candidate.provider, error);
       const providerError = error as { code?: string; status?: number; retryable?: boolean };
       console.warn("[AI_ROOM_PROVIDER_FAILURE]", {
@@ -721,11 +714,12 @@ export async function runRoom(
 ) {
   // The route reserves the remaining function window for Supabase persistence and stream closure.
   const startedAt = Date.now();
-  const roomDeadlineAt = startedAt + 45_000;
-  const ultronDeadlineAt = startedAt + 11_000;
-  const planningDeadlineAt = startedAt + 23_000;
-  const reviewDeadlineAt = startedAt + 35_000;
-  const finalDeadlineAt = Math.min(roomDeadlineAt, startedAt + 44_000);
+  // maxDuration is 60s. Keep 8–10 seconds for persistence/stream shutdown after the AI work.
+  const roomDeadlineAt = startedAt + 52_000;
+  const ultronDeadlineAt = startedAt + 13_000;
+  const planningDeadlineAt = startedAt + 27_000;
+  const reviewDeadlineAt = startedAt + 42_000;
+  const finalDeadlineAt = Math.min(roomDeadlineAt, startedAt + 50_000);
   const sharedContext = formatHistory(history);
   const base = [
     "ORTAK SOHBET GEÇMİŞİ:", sharedContext || "(Yeni konuşma)",
