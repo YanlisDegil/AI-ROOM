@@ -49,7 +49,7 @@ type Candidate = {
   key: string;
 };
 
-const REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 12_000;
 const PROVIDER_COOLDOWN_MS = 30_000;
 const providerCooldowns = new Map<ProviderId, number>();
 
@@ -281,7 +281,8 @@ function extractText(data: any, protocol: ProviderConfig["protocol"]): string {
   if (protocol === "gemini") {
     const parts = data?.candidates?.[0]?.content?.parts;
     return Array.isArray(parts)
-      ? parts.map((part: { text?: string }) => part.text || "").join("").trim()
+      ? parts.filter((part: { thought?: boolean }) => !part.thought)
+          .map((part: { text?: string }) => part.text || "").join("").trim()
       : "";
   }
   if (protocol === "responses") {
@@ -294,7 +295,10 @@ function extractText(data: any, protocol: ProviderConfig["protocol"]): string {
     }
     return pieces.join("\n").trim();
   }
-  const content = data?.choices?.[0]?.message?.content;
+  const choice = data?.choices?.[0];
+  const message = choice?.message;
+  if (typeof message?.refusal === "string" && message.refusal.trim()) return message.refusal.trim();
+  const content = message?.content;
   if (typeof content === "string") return content.trim();
   if (Array.isArray(content)) {
     return content.map((part: { text?: string }) => part?.text || "").join("").trim();
@@ -405,6 +409,7 @@ async function requestModel(
       ],
       max_tokens: maxOutputTokens,
       ...(provider.id === "groq" ? { reasoning_effort: reasoningForApi(reasoning) } : {}),
+      ...(provider.id === "openrouter" ? { reasoning: { effort: "low", exclude: true } } : {}),
       stream: false
     };
   }
@@ -463,6 +468,18 @@ async function requestModel(
     }
   }
 
+  const apiError = data?.error;
+  if (apiError && typeof apiError === "object") {
+    const rawMessage = typeof apiError.message === "string" ? apiError.message : "Sağlayıcı hata nesnesi döndürdü.";
+    const detail = sanitizeProviderDetail(rawMessage, key);
+    const status = Number(apiError.code || apiError.status || response.status) || response.status;
+    const retryable = status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
+    throw new ProviderRequestError(
+      provider.id + " API hatası" + (status ? " HTTP " + status : "") + ": " + detail,
+      { status, code: "API_ERROR_" + status, retryable }
+    );
+  }
+
   if (!response.ok) {
     const rawDetail = typeof data?.error?.message === "string"
       ? data.error.message
@@ -480,10 +497,34 @@ async function requestModel(
 
   const output = extractText(data, provider.protocol);
   if (!output) {
-    const blockReason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason;
+    const choice = data?.choices?.[0];
+    const choiceError = choice?.error;
+    if (choiceError) {
+      const rawMessage = typeof choiceError.message === "string" ? choiceError.message : "Model seçeneği hata döndürdü.";
+      throw new ProviderRequestError(
+        provider.id + " model hatası: " + sanitizeProviderDetail(rawMessage, key),
+        { code: "MODEL_CHOICE_ERROR", retryable: true }
+      );
+    }
+
+    const finishReason = choice?.finish_reason || data?.candidates?.[0]?.finishReason || "unknown";
+    const servedModel = typeof data?.model === "string" ? data.model : model;
+    const reasoningTokens = Number(data?.usage?.completion_tokens_details?.reasoning_tokens || 0);
+    const detail = finishReason === "length"
+      ? "çıktı token bütçesi doldu (finish_reason=length)"
+      : finishReason === "tool_calls"
+        ? "metin yerine araç çağrısı üretildi (finish_reason=tool_calls)"
+        : finishReason === "content_filter" || finishReason === "safety"
+          ? "sağlayıcı içerik güvenlik filtresi uyguladı (" + finishReason + ")"
+          : "metin içeriği bulunamadı (finish_reason=" + String(finishReason).slice(0, 40) + ")";
     throw new ProviderRequestError(
-      provider.id + " boş yanıt döndürdü" + (blockReason ? " (" + String(blockReason).slice(0, 60) + ")" : "") + ".",
-      { code: "EMPTY_RESPONSE", retryable: true }
+      provider.id + " boş yanıt: " + detail +
+        "; model=" + String(servedModel).slice(0, 80) +
+        (reasoningTokens ? "; reasoning_tokens=" + reasoningTokens : ""),
+      {
+        code: finishReason === "length" ? "OUTPUT_TOKEN_LIMIT" : "EMPTY_RESPONSE",
+        retryable: true
+      }
     );
   }
   return { output, model: data?.model || model };
@@ -718,7 +759,7 @@ export async function runRoom(
   const roomDeadlineAt = startedAt + 52_000;
   const ultronDeadlineAt = startedAt + 13_000;
   const planningDeadlineAt = startedAt + 27_000;
-  const reviewDeadlineAt = startedAt + 42_000;
+  const reviewDeadlineAt = startedAt + 47_000;
   const finalDeadlineAt = Math.min(roomDeadlineAt, startedAt + 50_000);
   const sharedContext = formatHistory(history);
   const base = [
@@ -786,18 +827,27 @@ export async function runProviderBootstrap() {
     try {
       const result = await requestModel(
         candidate,
-        ROOM_INTRO + "\n\nKİMLİK TESTİ: Bu çalışma odasını ve görev sınırlarını aldığını doğrula.",
-        "Yalnızca READY yanıtı ver.",
-        24,
+        "AI ROOM bağlantı kontrolü. Görev: yalnızca bağlantıyı doğrula. Düşünme metni veya açıklama üretme.",
+        "Bağlantı başarılıysa tam olarak READY yaz.",
+        256,
         "low",
         [],
         undefined,
-        8_000
+        12_000
       );
       providerCooldowns.delete(provider.id);
       return { id: provider.id, label: provider.label, status: "online" as const, model: result.model, durationMs: Date.now() - started, costClass: provider.costClass };
     } catch (error) {
       rememberProviderFailure(provider, error);
+      const providerError = error as { code?: string; status?: number; retryable?: boolean };
+      console.warn("[AI_ROOM_PROVIDER_PROBE_FAILURE]", {
+        provider: provider.id,
+        model: modelFor(provider),
+        code: providerError.code || (error instanceof Error ? error.name : "UNKNOWN"),
+        status: providerError.status || null,
+        retryable: providerError.retryable ?? null,
+        durationMs: Date.now() - started
+      });
       return { id: provider.id, label: provider.label, status: "error" as const, model: modelFor(provider), durationMs: Date.now() - started, error: safeError(error), costClass: provider.costClass };
     }
   }));
