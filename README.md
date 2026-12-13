@@ -1,50 +1,64 @@
-# AI ROOM
+# AI ROOM — ULTRON Command System
 
-AI ROOM is a multi-provider AI workspace built with Next.js.
+AI ROOM is a Next.js multi-provider AI workspace. ULTRON centrally manages each request; Planner, Coder, Reviewer, and Tester are bounded specialist agents.
 
-## Current status
+## Workflow
+1. ULTRON analyses the request and delegates bounded specialist tasks.
+2. Planner defines scope, dependencies, risks, and acceptance criteria.
+3. Coder prepares the solution proposal.
+4. Reviewer checks correctness, contradictions, security, and scope.
+5. Tester prepares verification cases and never claims unrun tests passed.
+6. ULTRON produces one consolidated answer; deterministic composition is used if the synthesis provider fails.
 
-- Dashboard, navigation, agent cards, and chat interface are implemented.
-- Chat requests are sent through a server-side Next.js route.
-- Gemini and OpenRouter are supported.
-- Provider API keys are read only on the server from Vercel Environment Variables.
-- Chat history is currently held in the browser page state; persistent history and Supabase integration are not implemented yet.
-- The four specialist agent cards (Planner, Coder, Reviewer, Tester) are currently role definitions; independent agent orchestration is a future step.
+Agents cannot spawn arbitrary agents. Provider retries and request timeouts are bounded.
 
-## Stack
+## Providers and cost
+Existing Vercel aliases are supported:
+- Gemini: `Gemini` or `GEMINI_API_KEY`
+- OpenRouter: `OPENROUTER`, `OpenRouter2`, or `OPENROUTER_API_KEY`
+- Groq: `groq` or `GROQ_API_KEY`
+- DeepSeek: `DeepSeek` or `DEEPSEEK_API_KEY`
+- OpenAI Platform API: `CHATGPT` or `OPENAI_API_KEY`
+- Ollama Cloud: `ollama` or `OLLAMA_API_KEY`
 
-- Next.js App Router, React, TypeScript, Tailwind CSS
-- Gemini API and OpenRouter
-- Vercel deployment
-- Supabase persistence/authentication planned
+Only Gemini and OpenRouter free-model routing are enabled by default. Both have quotas and provider terms. Groq, DeepSeek, OpenAI API, and Ollama Cloud are potentially billable and disabled unless `AI_ROOM_ALLOW_PAID_PROVIDERS=true`. A configured key does not prove that a model is free or online.
 
-## Local development
+## Supabase Auth and account-owned chat memory
+1. Add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or legacy `NEXT_PUBLIC_SUPABASE_ANON_KEY`) to Vercel.
+2. Run [supabase/schema.sql](supabase/schema.sql) in the AI ROOM Supabase SQL Editor.
+3. Apply the variables to Vercel Preview and Production, then redeploy.
 
-Requires Node.js 20.9 or newer.
+Supabase Auth uses cookie sessions via `@supabase/ssr`. Each chat session is linked to the authenticated Supabase user ID. The server uses the signed-in user's JWT and the publishable key; PostgreSQL Row Level Security restricts sessions, messages, and agent outputs to that user. The fixed per-user quota (3 requests per minute) is enforced by a narrow authenticated RPC that stores counters in a non-exposed `private` schema. The client cannot choose its own bucket, IP address, limit, or time window. The RPC intentionally uses `SECURITY DEFINER` with an empty search path; it derives identity only from `auth.uid()`, accepts no caller-supplied quota values, and writes only the private per-user quota row. Supabase's advisor may report this one intentional privileged RPC as a warning. **No service-role or Supabase secret key is required by the app.** Never place a Supabase secret key in `NEXT_PUBLIC_*`, the browser, a model prompt, or GitHub.
 
-```bash
-npm install
-npm run dev
+In Supabase Auth settings, set Site URL to `https://ai-room-auth.vercel.app` and allow `https://ai-room-auth.vercel.app/**` under Redirect URLs. This is a verified Vercel project domain pinned to the feature branch and exempted by the project's `all_except_custom_domains` SSO rule; the raw Vercel Preview deployment URL remains protected. If email confirmation is enabled, use the token-hash confirmation template below so users can verify from a different device:
+
+```html
+<h2>AI ROOM e-posta doğrulaması</h2>
+<p>Hesabını etkinleştirmek için aşağıdaki bağlantıyı aç.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email">E-posta adresimi doğrula</a></p>
 ```
 
-Open http://localhost:3000.
+The public `/auth/confirm` route verifies the one-time token hash server-side and sets the Supabase session cookie. The default `{{ .ConfirmationURL }}` template follows the PKCE confirmation path and is not suitable for cross-device verification when the verifier is only stored on the signup device.
 
-## Environment variables
+## Live View and attachments
+The Live View is an original SVG/CSS isometric office with ULTRON in the centre and agent workstations. UI states are driven by the server-sent task event stream. The ULTRON avatar is original SVG/CSS artwork, not copied film imagery.
 
-Set provider keys in Vercel Project Settings → Environment Variables. Do not commit real keys and never expose them through `NEXT_PUBLIC_` variables.
+Supported attachments: PNG/JPEG/WebP/GIF images, PDFs, text, and common source/config files. Maximum five attachments, total 3 MB, each 2 MB. Images/PDF are sent to Gemini for multimodal processing. The message text and attachment names are kept in chat history; binary file contents are processed for the current request and are not persisted in chat history. Executable binaries, app packages, and archives are not executed or unpacked. Do not upload secrets or sensitive material; free-tier provider data-use terms may differ.
 
-The server accepts these existing variable names:
+The thinking selector has four levels. Providers without native reasoning controls receive matching instruction intensity; this does not guarantee identical internal reasoning modes.
 
-- Gemini: `Gemini` (also accepts `GEMINI_API_KEY`)
-- OpenRouter: `OPENROUTER` or `OpenRouter2` (also accepts `OPENROUTER_API_KEY`)
+## GitHub and Vercel tools
+Raw project tokens must never be passed to a model. Adding `GITHUB_TOKEN` or `VERCEL_TOKEN` alone does not implement a tool gateway. A gateway must enforce repository/project allowlists, audit every action, use minimum-scope credentials, and require explicit approval before writes, PRs, production deployments, or destructive operations. Do not expose write tools on a public unauthenticated endpoint.
 
-Optional model overrides:
+Only repositories visible to the connected GitHub account can be imported. Revoke credentials pasted into chat and replace with new least-privilege credentials.
 
-- `GEMINI_MODEL` (default: `gemini-3.8-flash`)
-- `OPENROUTER_MODEL` (default: `openrouter/free`)
+## Development
+Requires Node.js 20.9+.
+```bash
+npm ci
+npm run dev
+npm run typecheck
+npm run build
+```
 
-No application access code is required by the current chat flow. Since the endpoint is publicly callable, add durable rate limiting and user authentication before using paid API quotas or exposing it broadly.
-
-## Development rule
-
-All project work must stay inside this repository. Do not edit unrelated repositories or files.
+All work must remain inside `YanlisDegil/AI-ROOM`; do not edit unrelated repositories.
