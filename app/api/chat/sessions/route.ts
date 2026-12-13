@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ensureRoomSession, listRoomSessions } from "@/lib/ai-room-memory";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isSameOriginMutation } from "@/lib/http-security";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -27,7 +28,8 @@ export async function GET() {
   }
 }
 
-export async function POST() {
+export async function POST(request:Request) {
+  if(!isSameOriginMutation(request)) return Response.json({error:"Bu istek güvenilir bir aynı-kaynak tarayıcı bağlamından gelmeli."},{status:403});
   const auth=await getAuthContext().catch(()=>null);
   if(!auth)return Response.json({error:"Giriş gerekli."},{status:401});
   const id=randomUUID();
