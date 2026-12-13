@@ -6,13 +6,13 @@ create extension if not exists pgcrypto;
 
 -- Existing Supabase projects may already install this automatic RLS event trigger.
 -- Keep PostgreSQL's event trigger working, but remove direct Data API invocation rights.
-do $
+do $$
 begin
   if to_regprocedure('public.rls_auto_enable()') is not null then
     execute 'revoke execute on function public.rls_auto_enable() from public, anon, authenticated';
   end if;
 end
-$;
+$$;
 
 create table if not exists public.ai_room_sessions (
   id uuid primary key,
