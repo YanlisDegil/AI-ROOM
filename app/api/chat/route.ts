@@ -55,13 +55,25 @@ async function readAttachments(files:File[]):Promise<RoomAttachment[]> {
   for(const file of files) {
     if(file.size>2*1024*1024) throw new Error(`${file.name}: dosya 2 MB sınırını aşamaz.`);
     const ext=file.name.toLowerCase().split(".").pop()||"";
+    const safeName=file.name.replace(/[\\u0000-\\u001f\\u007f\\[\\]<>]/g,"_").slice(0,120);
     const textLike=file.type.startsWith("text/")||["txt","md","json","csv","js","jsx","ts","tsx","py","html","css","sql","xml","yaml","yml","log","sh"].includes(ext);
-    if(textLike) attachments.push({name:file.name,mimeType:file.type||"text/plain",kind:"text",text:(await file.text()).slice(0,24000)});
-    else if(file.type.startsWith("image/")&&["image/png","image/jpeg","image/webp","image/gif"].includes(file.type))
-      attachments.push({name:file.name,mimeType:file.type,kind:"image",data:Buffer.from(await file.arrayBuffer()).toString("base64")});
-    else if(file.type==="application/pdf"||ext==="pdf")
-      attachments.push({name:file.name,mimeType:"application/pdf",kind:"pdf",data:Buffer.from(await file.arrayBuffer()).toString("base64")});
-    else throw new Error(`${file.name}: PNG/JPG/WebP/GIF, PDF, metin veya kod dosyası ekle.`);
+    if(textLike) {
+      attachments.push({name:safeName,mimeType:file.type||"text/plain",kind:"text",text:(await file.text()).slice(0,24000)});
+    } else if(file.type.startsWith("image/")&&["image/png","image/jpeg","image/webp","image/gif"].includes(file.type)) {
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      const isPng=bytes.length>=8&&[137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value);
+      const isJpeg=bytes.length>=3&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
+      const isGif=bytes.length>=6&&new TextDecoder().decode(bytes.slice(0,6)).match(/^GIF8[79]a$/);
+      const isWebp=bytes.length>=12&&new TextDecoder().decode(bytes.slice(0,4))==="RIFF"&&new TextDecoder().decode(bytes.slice(8,12))==="WEBP";
+      const valid=(file.type==="image/png"&&isPng)||(file.type==="image/jpeg"&&isJpeg)||(file.type==="image/gif"&&isGif)||(file.type==="image/webp"&&isWebp);
+      if(!valid) throw new Error(`${safeName}: dosya içeriği seçilen görsel türüyle eşleşmiyor.`);
+      attachments.push({name:safeName,mimeType:file.type,kind:"image",data:Buffer.from(bytes).toString("base64")});
+    } else if(file.type==="application/pdf"||ext==="pdf") {
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(bytes.length<5||new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-")
+        throw new Error(`${safeName}: geçerli PDF imzası bulunamadı.`);
+      attachments.push({name:safeName,mimeType:"application/pdf",kind:"pdf",data:Buffer.from(bytes).toString("base64")});
+    } else throw new Error(`${safeName}: PNG/JPG/WebP/GIF, PDF, metin veya kod dosyası ekle.`);
   }
   return attachments;
 }
@@ -97,7 +109,9 @@ export async function POST(request:Request) {
   let rawReasoning:unknown="medium";
   let uploadedFiles:File[]=[];
 
-  const boundedRequest=await readBoundedRequest(request,MAX_REQUEST_BYTES);
+  let boundedRequest:Request|null;
+  try { boundedRequest=await readBoundedRequest(request,MAX_REQUEST_BYTES); }
+  catch { return json({error:"İstek gövdesi okunamadı."},400); }
   if(!boundedRequest) return json({error:"İstek gövdesi 4,5 MB sınırını aşıyor."},413);
 
   try {
