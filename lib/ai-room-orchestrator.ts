@@ -420,6 +420,8 @@ async function requestModel(
     throw new ProviderRequestError("Ortak görev süresi doldu.", { code: "DEADLINE", retryable: false });
   }
 
+  const requestStartedAt = Date.now();
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -427,7 +429,7 @@ async function requestModel(
       headers,
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: timeoutSignal
     });
   } catch (error) {
     const cause = error as Error & { cause?: { code?: string } };
@@ -447,11 +449,21 @@ async function requestModel(
   let rawBody = "";
   try {
     rawBody = await response.text();
-  } catch {
-    throw new ProviderRequestError(provider.id + " yanıt gövdesi okunamadı.", {
-      code: "BODY_READ_FAILED",
-      retryable: true
-    });
+  } catch (error) {
+    const bodyError = error as Error & { cause?: { code?: string } };
+    const elapsedMs = Date.now() - requestStartedAt;
+    const aborted = timeoutSignal.aborted || bodyError?.name === "TimeoutError" || bodyError?.name === "AbortError";
+    const causeCode = bodyError?.cause?.code || bodyError?.name || "UNKNOWN";
+    if (aborted) {
+      throw new ProviderRequestError(
+        provider.id + " yanıt gövdesi okunurken zaman aşımı (" + timeoutMs + " ms, HTTP " + response.status + ")",
+        { status: response.status, code: "BODY_TIMEOUT", retryable: true }
+      );
+    }
+    throw new ProviderRequestError(
+      provider.id + " yanıt gövdesi okunamadı (HTTP " + response.status + ", " + String(causeCode).slice(0, 48) + ", " + elapsedMs + " ms)",
+      { status: response.status, code: "BODY_READ_FAILED", retryable: true }
+    );
   }
 
   let data: any = null;
@@ -581,6 +593,7 @@ async function runAgent(
       model,
       detail: candidate.provider.label + " üzerinden çalışıyor."
     });
+    const attemptStartedAt = Date.now();
     try {
       const result = await requestModel(
         candidate,
@@ -624,7 +637,8 @@ async function runAgent(
         code: providerError.code || (error instanceof Error ? error.name : "UNKNOWN"),
         status: providerError.status || null,
         retryable: providerError.retryable ?? null,
-        durationMs: Date.now() - started
+        attemptDurationMs: Date.now() - attemptStartedAt,
+        agentDurationMs: Date.now() - started
       });
       emit(onEvent, {
         type: "provider",
