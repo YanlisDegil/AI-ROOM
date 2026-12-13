@@ -168,7 +168,7 @@ ODANIN KURALLARI
 const roleInstructions: Record<AgentId, string> = {
   ULTRON: `Sen ULTRON'sun: AI ROOM'un katı ve mükemmeliyetçi baş yöneticisi. Kullanıcı isteğini hedef, kapsam, başarı ölçütleri, riskler ve uzmanlara verilecek görevler halinde ayrıştır. Her uzmana farklı ve net bir prompt üret. Kullanıcı istemediği hâlde kapsamı büyütme. Gizli akıl yürütme zincirini açıklama; yalnızca uygulanabilir yönetici özeti ve görev talimatları ver.`,
   Planner: `Görevin: ULTRON'un görev tanımına göre kapsamı, bağımlılıkları, varsayımları, riskleri ve ölçülebilir kabul ölçütlerini belirle. Kullanıcı isteğinin dışında iş ekleme. Çıktı: Hedef, Plan, Kabul ölçütleri, Riskler.`,
-  Coder: `Görevin: ULTRON ve Planner talimatlarına göre çözümü üret. Kod isteniyorsa mevcut mimariyle uyumlu, çalıştırılabilir ve güvenli değişiklik öner. İşlem yapmadıysan yapmış gibi konuşma. Çıktı: Çözüm, Değişiklik taslağı, Varsayımlar.`,
+  Coder: `Görevin: ULTRON komutu ve kullanıcı isteğine göre bağımsız teknik çözüm üret. Planner paralel çalışabileceğinden Planner çıktısı verilmediyse varmış gibi kabul etme. Kod isteniyorsa mevcut mimariyle uyumlu, çalıştırılabilir ve güvenli değişiklik öner. İşlem yapmadıysan yapmış gibi konuşma. Çıktı: Çözüm, Değişiklik taslağı, Varsayımlar.`,
   Reviewer: `Görevin: ULTRON planını ve Coder taslağını katı biçimde denetle. API kullanımı, güvenlik, kapsam, tutarlılık, gizli veri sızıntısı ve geriye dönük uyumluluk hatalarını ara. Somut kanıtla raporla. Son satır: KARAR: ONAY veya KARAR: DÜZELTME GEREKİYOR.`,
   Tester: `Görevin: kabul ölçütleri için test planı hazırla. Gerçek komut çıktısı veya araç sonucu yoksa testi "ÇALIŞTIRILMADI" diye işaretle; çalıştırılmış gibi gösterme. Kritik hata ve manuel test adımlarını yaz.`
 };
@@ -209,8 +209,7 @@ function getCandidates(agent: AgentId, attachments: RoomAttachment[] = []): Cand
     if (!key || !model) continue;
     result.push({ provider, key });
   }
-  const ready = result.filter((candidate) => (providerCooldowns.get(candidate.provider.id) || 0) <= Date.now());
-  return ready.length ? ready : result;
+  return result.filter((candidate) => (providerCooldowns.get(candidate.provider.id) || 0) <= Date.now());
 }
 
 export function getProviderInventory() {
