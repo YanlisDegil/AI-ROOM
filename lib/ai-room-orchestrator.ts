@@ -848,7 +848,7 @@ export async function runRoom(
       "Coder",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
         "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal
+      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget
     )
   ]);
 
@@ -863,7 +863,7 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal)
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal, budget)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
