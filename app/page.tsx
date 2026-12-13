@@ -587,7 +587,7 @@ export default function Home() {
               <div className="dashboard-hero-copy">
                 <div className="eyebrow">MERKEZİ YÖNETİM / ULTRON</div>
                 <h2>Talimat ver. ULTRON ekibi yönetsin.</h2>
-                <p>Beş aşamalı iş akışı; görev planlama, kod geliştirme, inceleme, test ve tek nihai cevap.</p>
+                <p>Beş aşamalı model iş akışı: planlama, kod taslağı, model tabanlı inceleme, test planı ve nihai cevap. Kod depoya yazılmaz; test komutları otomatik çalıştırılmaz.</p>
                 <button className="primary-button" onClick={()=>setActiveSection("Chat Room")} type="button">＋ Yeni görev başlat</button>
               </div>
               <div className="dashboard-hero-robot"><UltronAvatar size="large" active={sending} label /></div>
@@ -718,7 +718,7 @@ export default function Home() {
                     </button>
                   </div>
                 </div>
-                <div className="composer-disclaimer">ULTRON yanıtı; Planner, Coder, Reviewer ve Tester çıktıları birleştirilerek hazırlanır. Dosya içeriği yalnızca ilgili istekte sağlayıcıya gönderilir; geçmişte dosya adı saklanır.</div>
+                <div className="composer-disclaimer">ULTRON yanıtı Planner, Coder, Reviewer ve Tester model çıktılarından hazırlanır. Coder kod taslağı üretir; Reviewer bağımsız statik analiz yapmaz; Tester test senaryoları çıkarır ancak komut çalıştırmaz. Ek dosya içeriği sağlayıcıya gönderilebilir; geçmişte yalnızca dosya adı saklanır.</div>
               </form>
             </div>
           </section>
