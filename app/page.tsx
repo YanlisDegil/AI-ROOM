@@ -114,6 +114,25 @@ export default function Home() {
   const cancelStreamRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("auth");
+    if (!result) return;
+
+    if (result === "verified") {
+      setAuthMode("signin");
+      setAuthError("");
+      setAuthMessage("E-posta adresin doğrulandı. Artık giriş yapabilirsin.");
+    } else if (result === "verification-failed" || result === "invalid-link") {
+      setAuthError("E-posta doğrulama bağlantısı geçersiz veya süresi dolmuş. Yeni bir doğrulama e-postası iste.");
+    } else if (result === "verification-error") {
+      setAuthError("E-posta doğrulaması tamamlanamadı. Birkaç dakika sonra yeniden dene.");
+    }
+
+    url.searchParams.delete("auth");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }, []);
+
+  useEffect(() => {
     try {
       const client = getSupabaseBrowserClient();
       setSupabase(client);
@@ -247,7 +266,9 @@ export default function Home() {
         const { data, error } = await supabase.auth.signUp({
           email: authEmail.trim(),
           password: authPassword,
-          options: { emailRedirectTo: typeof window !== "undefined" ? window.location.origin : undefined }
+          options: {
+            emailRedirectTo: `${(process.env.NEXT_PUBLIC_AUTH_REDIRECT_URL || "https://ai-room-auth.vercel.app").replace(/\/+$/, "")}/`
+          }
         });
         if (error) throw error;
         if (!data.session) {

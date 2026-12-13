@@ -30,7 +30,15 @@ Only Gemini and OpenRouter free-model routing are enabled by default. Both have 
 
 Supabase Auth uses cookie sessions via `@supabase/ssr`. Each chat session is linked to the authenticated Supabase user ID. The server uses the signed-in user's JWT and the publishable key; PostgreSQL Row Level Security restricts sessions, messages, and agent outputs to that user. The fixed per-user quota (3 requests per minute) is enforced by a narrow authenticated RPC that stores counters in a non-exposed `private` schema. The client cannot choose its own bucket, IP address, limit, or time window. The RPC intentionally uses `SECURITY DEFINER` with an empty search path; it derives identity only from `auth.uid()`, accepts no caller-supplied quota values, and writes only the private per-user quota row. Supabase's advisor may report this one intentional privileged RPC as a warning. **No service-role or Supabase secret key is required by the app.** Never place a Supabase secret key in `NEXT_PUBLIC_*`, the browser, a model prompt, or GitHub.
 
-In Supabase Auth settings, configure the Site URL and Redirect URLs for the production and Vercel Preview domains. If email confirmation is enabled, users must confirm their address before signing in.
+In Supabase Auth settings, set Site URL to `https://ai-room-auth.vercel.app` and allow `https://ai-room-auth.vercel.app/**` under Redirect URLs. This is a verified Vercel project domain pinned to the feature branch and exempted by the project's `all_except_custom_domains` SSO rule; the raw Vercel Preview deployment URL remains protected. If email confirmation is enabled, use the token-hash confirmation template below so users can verify from a different device:
+
+```html
+<h2>AI ROOM e-posta doğrulaması</h2>
+<p>Hesabını etkinleştirmek için aşağıdaki bağlantıyı aç.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email">E-posta adresimi doğrula</a></p>
+```
+
+The public `/auth/confirm` route verifies the one-time token hash server-side and sets the Supabase session cookie. The default `{{ .ConfirmationURL }}` template follows the PKCE confirmation path and is not suitable for cross-device verification when the verifier is only stored on the signup device.
 
 ## Live View and attachments
 The Live View is an original SVG/CSS isometric office with ULTRON in the centre and agent workstations. UI states are driven by the server-sent task event stream. The ULTRON avatar is original SVG/CSS artwork, not copied film imagery.
