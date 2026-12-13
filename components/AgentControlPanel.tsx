@@ -45,8 +45,19 @@ export default function AgentControlPanel() {
       const result=await response.json();
       if(!response.ok) throw new Error(result.error||"Bağlantı testi tamamlanamadı.");
       setProbes(result.results||[]);
-      const active=(result.results||[]).filter((item:Probe)=>item.status==="online").length;
-      setMessage(`Gerçek bağlantı testi tamamlandı: ${active} sağlayıcı yanıt verdi.`);
+      const results:Probe[]=result.results||[];
+      const active=results.filter((item)=>item.status==="online").length;
+      const failed=results.filter((item)=>item.status==="error");
+      const failureSummary=failed
+        .map((item)=>item.label+": "+(item.error||"Bilinmeyen sağlayıcı hatası"))
+        .join(" · ");
+      setMessage(
+        active
+          ? `Gerçek bağlantı testi tamamlandı: ${active}/${results.length} sağlayıcı yanıt verdi.${failureSummary ? " Başarısız: "+failureSummary : ""}`
+          : results.length
+            ? `Hiçbir sağlayıcı yanıt vermedi. Ayrıntı: ${failureSummary}`
+            : "Test edilebilecek ücretsiz sağlayıcı anahtarı bulunamadı. Vercel Preview değişkenlerini kontrol et."
+      );
     } catch(error) {
       setMessage(error instanceof Error?error.message:"Bağlantı testi tamamlanamadı.");
     } finally {setTesting(false);await refresh();}
@@ -74,7 +85,7 @@ export default function AgentControlPanel() {
           <div className="agent-control-candidates">{candidates.map(provider=>{
             const probe=probeById.get(provider.id);
             const status=!provider.configured?"Anahtar yok":!provider.enabled?"Ücretli kapalı":probe?.status==="online"?"Yanıt verdi":probe?.status==="error"?"Bağlantı hatası":"Test edilmedi";
-            return <span className="agent-provider-chip" key={provider.id}>{provider.label}: {status}</span>;
+            return <span className="agent-provider-chip" key={provider.id} title={probe?.error||undefined} aria-label={provider.label+": "+status+(probe?.error?": "+probe.error:"")}>{provider.label}: {status}</span>;
           })}</div>
         </article>;
       })}</div>
@@ -89,7 +100,7 @@ export default function AgentControlPanel() {
           <div className="provider-status-main"><strong>{provider.label}</strong><span>{provider.model} · {provider.costClass==="potentially-paid"?"Ücretli olabilir":"Ücretsiz kota olabilir"}</span><small>{provider.configured?(`Algılanan değişken: ${provider.configuredEnvKey}`):(`Beklenen Vercel değişkeni: ${provider.expectedEnvKeys.join(" veya ")}`)}</small></div>
           <div className={`live-state ${state}`}>{status}</div>
           {probe?.durationMs!==undefined&&<small>{probe.durationMs} ms</small>}
-          {probe?.error&&<small className="provider-error">{probe.error}</small>}
+          {probe?.error&&<small className="provider-error" role="status" title={probe.error}>Tanılama: {probe.error}</small>}
         </div>;
       })}</div>
       <p className="helper-text">Yeşil durum, sadece bu panelde yapılan son gerçek testin yanıt verdiğini gösterir. Anahtarın listede bulunması sağlayıcının aktif olduğu anlamına gelmez.</p>
