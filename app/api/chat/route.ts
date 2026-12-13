@@ -55,7 +55,7 @@ async function readAttachments(files:File[]):Promise<RoomAttachment[]> {
   for(const file of files) {
     if(file.size>2*1024*1024) throw new Error(`${file.name}: dosya 2 MB sınırını aşamaz.`);
     const ext=file.name.toLowerCase().split(".").pop()||"";
-    const safeName=file.name.replace(/[\\u0000-\\u001f\\u007f\\[\\]<>]/g,"_").slice(0,120);
+    const safeName=file.name.replace(/[\u0000-\u001f\u007f<>\[\]]/g,"_").slice(0,120);
     const textLike=file.type.startsWith("text/")||["txt","md","json","csv","js","jsx","ts","tsx","py","html","css","sql","xml","yaml","yml","log","sh"].includes(ext);
     if(textLike) {
       attachments.push({name:safeName,mimeType:file.type||"text/plain",kind:"text",text:(await file.text()).slice(0,24000)});
