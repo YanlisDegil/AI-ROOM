@@ -49,6 +49,31 @@ type Candidate = {
   key: string;
 };
 
+const REQUEST_TIMEOUT_MS = 10_000;
+const PROVIDER_COOLDOWN_MS = 30_000;
+const providerCooldowns = new Map<ProviderId, number>();
+
+function getAttemptTimeoutMs(deadlineAt: number | undefined, attemptIndex: number, attemptCount: number, capMs = REQUEST_TIMEOUT_MS) {
+  const remainingMs = deadlineAt === undefined ? capMs : deadlineAt - Date.now();
+  if (remainingMs <= 0) return 0;
+  const reserveMs = attemptIndex < attemptCount - 1
+    ? Math.min(3_500, Math.max(1_500, Math.floor(remainingMs * 0.35)))
+    : 0;
+  return Math.max(0, Math.min(capMs, remainingMs - reserveMs));
+}
+
+function rememberProviderFailure(provider: ProviderConfig, error: unknown) {
+  const failure = error as { status?: number; retryable?: boolean };
+  const cooldownMs = failure.status === 401 || failure.status === 403
+    ? 90_000
+    : failure.status === 400 || failure.status === 404
+      ? 60_000
+      : failure.retryable
+        ? PROVIDER_COOLDOWN_MS
+        : 20_000;
+  providerCooldowns.set(provider.id, Date.now() + cooldownMs);
+}
+
 const providers: ProviderConfig[] = [
   {
     id: "gemini",
@@ -186,7 +211,8 @@ function getCandidates(agent: AgentId, attachments: RoomAttachment[] = []): Cand
     seen.add(key);
     result.push({ provider, key });
   }
-  return result;
+  const ready = result.filter((candidate) => (providerCooldowns.get(candidate.provider.id) || 0) <= Date.now());
+  return ready.length ? ready : result;
 }
 
 export function getProviderInventory() {
@@ -199,6 +225,7 @@ export function getProviderInventory() {
       configuredEnvKey,
       expectedEnvKeys: provider.envKeys,
       enabled: isProviderAllowed(provider),
+      cooldownMs: Math.max(0, (providerCooldowns.get(provider.id) || 0) - Date.now()),
       costClass: provider.costClass,
       model: modelFor(provider) || "Model kimliği bekleniyor",
       roleAssignments: (Object.keys(rolePriority) as AgentId[]).filter((agent) =>
@@ -254,6 +281,30 @@ function buildAttachmentPrompt(attachments: RoomAttachment[]) {
     .join("");
 }
 
+class ProviderRequestError extends Error {
+  readonly status?: number;
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(message: string, options: { status?: number; code: string; retryable: boolean }) {
+    super(message);
+    this.name = "ProviderRequestError";
+    this.status = options.status;
+    this.code = options.code;
+    this.retryable = options.retryable;
+  }
+}
+
+function sanitizeProviderDetail(value: string, key: string) {
+  let detail = value;
+  if (key) detail = detail.split(key).join("[gizlendi]");
+  return detail
+    .replace(/Bearer\s+[^\s,"]+/gi, "Bearer [gizlendi]")
+    .replace(/(api[_-]?key|token|secret)(["'=:\s]+)[^\s,"}]+/gi, "$1$2[gizlendi]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[gizlendi]")
+    .slice(0, 180);
+}
+
 async function requestModel(
   candidate: Candidate,
   system: string,
@@ -261,7 +312,8 @@ async function requestModel(
   maxOutputTokens = 1500,
   reasoning: ReasoningLevel = "medium",
   attachments: RoomAttachment[] = [],
-  deadlineAt?: number
+  deadlineAt?: number,
+  timeoutCapMs = REQUEST_TIMEOUT_MS
 ) {
   const { provider, key } = candidate;
   const model = modelFor(provider);
@@ -277,7 +329,7 @@ async function requestModel(
         geminiParts.push({ inlineData: { mimeType: attachment.mimeType, data: attachment.data } });
       }
     }
-    url = `${provider.endpoint}/models/${encodeURIComponent(model)}:generateContent`;
+    url = provider.endpoint + "/models/" + encodeURIComponent(model) + ":generateContent";
     headers["x-goog-api-key"] = key;
     body = {
       systemInstruction: { parts: [{ text: system }] },
@@ -289,10 +341,10 @@ async function requestModel(
       }
     };
   } else if (provider.protocol === "responses") {
-    headers.Authorization = `Bearer ${key}`;
+    headers.Authorization = "Bearer " + key;
     const imageParts = attachments
       .filter((item) => item.kind === "image" && item.data)
-      .map((item) => ({ type: "input_image", image_url: `data:${item.mimeType};base64,${item.data}` }));
+      .map((item) => ({ type: "input_image", image_url: "data:" + item.mimeType + ";base64," + item.data }));
     const input = imageParts.length
       ? [{ role: "user", content: [{ type: "input_text", text }, ...imageParts] }]
       : text;
@@ -303,13 +355,17 @@ async function requestModel(
       max_output_tokens: maxOutputTokens
     };
   } else {
-    headers.Authorization = `Bearer ${key}`;
+    headers.Authorization = "Bearer " + key;
+    if (provider.id === "openrouter") {
+      headers["HTTP-Referer"] = "https://ai-room-auth.vercel.app";
+      headers["X-Title"] = "AI ROOM";
+    }
     const content: Array<Record<string, unknown>> = [{ type: "text", text }];
     for (const attachment of attachments) {
       if (attachment.kind === "image" && attachment.data) {
         content.push({
           type: "image_url",
-          image_url: { url: `data:${attachment.mimeType};base64,${attachment.data}` }
+          image_url: { url: "data:" + attachment.mimeType + ";base64," + attachment.data }
         });
       }
     }
@@ -319,53 +375,102 @@ async function requestModel(
         { role: "system", content: system + "\n" + reasoningInstruction(reasoning) },
         { role: "user", content: content.length === 1 ? text : content }
       ],
-      temperature: 0.2,
       max_tokens: maxOutputTokens,
       ...(provider.id === "groq" ? { reasoning_effort: reasoningForApi(reasoning) } : {}),
       stream: false
     };
   }
 
-  const remainingMs = deadlineAt === undefined ? 6000 : deadlineAt - Date.now();
-  if (remainingMs <= 0) throw new Error("Ortak görev süresi doldu.");
-  const response = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    cache: "no-store",
-    signal: AbortSignal.timeout(Math.min(6000, remainingMs))
-  });
-  const data = await response.json().catch(() => null);
+  const remainingMs = deadlineAt === undefined ? timeoutCapMs : deadlineAt - Date.now();
+  const timeoutMs = Math.min(timeoutCapMs, remainingMs);
+  if (timeoutMs < 500) {
+    throw new ProviderRequestError("Ortak görev süresi doldu.", { code: "DEADLINE", retryable: false });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (error) {
+    const cause = error as Error & { cause?: { code?: string } };
+    if (cause?.name === "TimeoutError" || cause?.name === "AbortError") {
+      throw new ProviderRequestError(provider.id + " zaman aşımı (" + timeoutMs + " ms)", {
+        code: "TIMEOUT",
+        retryable: true
+      });
+    }
+    const code = cause?.cause?.code || (cause?.name === "TypeError" ? "FETCH_FAILED" : cause?.name || "NETWORK_ERROR");
+    throw new ProviderRequestError(provider.id + " bağlantı hatası (" + code + ")", {
+      code,
+      retryable: true
+    });
+  }
+
+  let rawBody = "";
+  try {
+    rawBody = await response.text();
+  } catch {
+    throw new ProviderRequestError(provider.id + " yanıt gövdesi okunamadı.", {
+      code: "BODY_READ_FAILED",
+      retryable: true
+    });
+  }
+
+  let data: any = null;
+  if (rawBody) {
+    try {
+      data = JSON.parse(rawBody);
+    } catch {
+      if (response.ok) {
+        throw new ProviderRequestError(provider.id + " geçersiz JSON yanıtı döndürdü.", {
+          code: "INVALID_JSON",
+          retryable: true
+        });
+      }
+    }
+  }
+
   if (!response.ok) {
     const rawDetail = typeof data?.error?.message === "string"
       ? data.error.message
       : typeof data?.message === "string"
         ? data.message
-        : "";
-    const detail = rawDetail
-      .replace(/Bearer\\s+[^\\s]+/gi, "Bearer [gizlendi]")
-      .replace(/(api[_-]?key|token|secret)(["'=:\\s]+)[^\\s,"}]+/gi, "$1$2[gizlendi]")
-      .slice(0, 220);
-    const error = new Error(`${provider.id} HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
-    (error as Error & { status?: number }).status = response.status;
-    throw error;
+        : rawBody;
+    const detail = sanitizeProviderDetail(rawDetail || "", key);
+    const status = response.status;
+    const retryable = status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
+    throw new ProviderRequestError(
+      provider.id + " HTTP " + status + (detail ? ": " + detail : ""),
+      { status, code: "HTTP_" + status, retryable }
+    );
   }
+
   const output = extractText(data, provider.protocol);
-  if (!output) throw new Error(`${provider.id} boş yanıt döndürdü.`);
+  if (!output) {
+    const blockReason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason;
+    throw new ProviderRequestError(
+      provider.id + " boş yanıt döndürdü" + (blockReason ? " (" + String(blockReason).slice(0, 60) + ")" : "") + ".",
+      { code: "EMPTY_RESPONSE", retryable: true }
+    );
+  }
   return { output, model: data?.model || model };
 }
 
 function safeError(error: unknown) {
+  if (error instanceof ProviderRequestError) return error.message;
   if (!(error instanceof Error)) return "Bilinmeyen sağlayıcı hatası.";
-  const match = error.message.match(/^([a-z]+) HTTP ([0-9]{3})(?:: (.*))?$/i);
-  if (match) return `${match[1]} HTTP ${match[2]}${match[3] ? `: ${match[3].slice(0, 220)}` : ""}`;
+  const cause = error as Error & { cause?: { code?: string } };
   if (error.name === "TimeoutError" || error.name === "AbortError") return "Sağlayıcı zaman aşımına uğradı.";
-  return error.message === "Ortak görev süresi doldu."
-    ? error.message
-    : "Sağlayıcı yanıt vermedi veya bağlantı hatası oluştu.";
+  const code = cause.cause?.code || (error.name === "TypeError" ? "FETCH_FAILED" : error.name);
+  return "Sağlayıcı bağlantı hatası (" + String(code).slice(0, 48) + ").";
 }
 
-function emit(onEvent: ((event: RoomEvent) => void) | undefined, event: RoomEvent) {
+function emit(function emit(onEvent: ((event: RoomEvent) => void) | undefined, event: RoomEvent) {
   try { onEvent?.(event); } catch { /* UI disconnect must not cancel the AI task. */ }
 }
 
@@ -379,16 +484,20 @@ async function runAgent(
   deadlineAt?: number
 ): Promise<AgentRun> {
   const started = Date.now();
-  const candidates = getCandidates(agent, attachments);
+  const candidates = getCandidates(agent, attachments).slice(0, Math.min(2, maxAttempts));
   const tried: string[] = [];
   let lastError = "Bu rol için etkin ve yapılandırılmış bir ücretsiz sağlayıcı bulunamadı.";
 
   emit(onEvent, { type: "agent", agent, status: "queued", detail: "Görev sıraya alındı." });
-  for (const candidate of candidates.slice(0, maxAttempts)) {
-    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
-      lastError = "Ortak görev süresi doldu; kalan yedek denemeler durduruldu.";
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index];
+    const remainingMs = deadlineAt === undefined ? REQUEST_TIMEOUT_MS : deadlineAt - Date.now();
+    const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length);
+    if (remainingMs < 500 || timeoutMs < 500) {
+      lastError = "Ortak görev süresi doldu; kalan yedek denemeler başlatılmadı.";
       break;
     }
+
     const model = modelFor(candidate.provider);
     tried.push(candidate.provider.label);
     emit(onEvent, {
@@ -398,7 +507,7 @@ async function runAgent(
       provider: candidate.provider.id,
       providerLabel: candidate.provider.label,
       model,
-      detail: `${candidate.provider.label} üzerinden çalışıyor.`
+      detail: candidate.provider.label + " üzerinden çalışıyor."
     });
     try {
       const result = await requestModel(
@@ -408,8 +517,10 @@ async function runAgent(
         agent === "ULTRON" ? 1200 : 1000,
         reasoning,
         attachments,
-        deadlineAt
+        deadlineAt,
+        timeoutMs
       );
+      providerCooldowns.delete(candidate.provider.id);
       const run: AgentRun = {
         agent,
         status: "completed",
@@ -419,11 +530,29 @@ async function runAgent(
         durationMs: Date.now() - started,
         output: result.output
       };
-      emit(onEvent, { type: "agent", agent, status: "completed", provider: run.provider, providerLabel: run.providerLabel, model: run.model, durationMs: run.durationMs, detail: "Görev tamamlandı." });
+      emit(onEvent, {
+        type: "agent",
+        agent,
+        status: "completed",
+        provider: run.provider,
+        providerLabel: run.providerLabel,
+        model: run.model,
+        durationMs: run.durationMs,
+        detail: "Görev tamamlandı."
+      });
       return run;
     } catch (error) {
       lastError = safeError(error);
-      emit(onEvent, { type: "provider", agent, provider: candidate.provider.id, providerLabel: candidate.provider.label, model, status: "failed", detail: lastError });
+      rememberProviderFailure(candidate.provider, error);
+      emit(onEvent, {
+        type: "provider",
+        agent,
+        provider: candidate.provider.id,
+        providerLabel: candidate.provider.label,
+        model,
+        status: "failed",
+        detail: lastError
+      });
     }
   }
 
@@ -431,13 +560,15 @@ async function runAgent(
     agent,
     status: "failed",
     durationMs: Date.now() - started,
-    error: candidates.length ? `Denendi: ${tried.join(" → ")}. Son hata: ${lastError}` : lastError
+    error: candidates.length
+      ? "Denendi: " + (tried.join(" → ") || "sağlayıcı başlatılamadı") + ". Son hata: " + lastError
+      : lastError
   };
   emit(onEvent, { type: "agent", agent, status: "failed", durationMs: failed.durationMs, detail: failed.error });
   return failed;
 }
 
-function formatHistory(history: Array<{ role: string; text: string }>) {
+function formatHistory(function formatHistory(history: Array<{ role: string; text: string }>) {
   return history
     .slice(-12)
     .map((item) => `${item.role === "assistant" ? "AI ROOM" : "Kullanıcı"}: ${item.text.slice(0, 1600)}`)
@@ -469,7 +600,10 @@ async function synthesizeAnswer(
   ].join("\n");
 
   emit(onEvent, { type: "phase", phase: "ULTRON sonuçları birleştiriyor" });
-  for (const candidate of candidates) {
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index];
+    const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, 9_000);
+    if (timeoutMs < 500) break;
     emit(onEvent, {
       type: "provider",
       agent: "ULTRON",
@@ -487,10 +621,22 @@ async function synthesizeAnswer(
         1800,
         reasoning,
         [],
-        deadlineAt
+        deadlineAt,
+        timeoutMs
       );
+      providerCooldowns.delete(candidate.provider.id);
+      emit(onEvent, {
+        type: "provider",
+        agent: "ULTRON",
+        provider: candidate.provider.id,
+        providerLabel: candidate.provider.label,
+        model: result.model,
+        status: "completed",
+        detail: "Nihai cevap hazır."
+      });
       return { reply: result.output, provider: candidate.provider.id, model: result.model };
     } catch (error) {
+      rememberProviderFailure(candidate.provider, error);
       emit(onEvent, {
         type: "provider",
         agent: "ULTRON",
@@ -508,8 +654,8 @@ async function synthesizeAnswer(
     ultron?.output ? "## ULTRON'un planı\n" + ultron.output : "",
     planner?.output ? "## Plan\n" + planner.output : "",
     coder?.output ? "## Çözüm\n" + coder.output : "",
-    reviewer?.output ? "## İnceleme\\n" + reviewer.output : "## İnceleme\\nReviewer yanıt üretemedi.\\nAyrıntı: " + (reviewer?.error || "Bilinmeyen neden."),
-    tester?.output ? "## Test kontrolü\\n" + tester.output : "## Test kontrolü\\nTester yanıt üretemedi.\\nAyrıntı: " + (tester?.error || "Bilinmeyen neden.")
+    reviewer?.output ? "## İnceleme\n" + reviewer.output : "## İnceleme\nReviewer yanıt üretemedi.\nAyrıntı: " + (reviewer?.error || "Bilinmeyen neden."),
+    tester?.output ? "## Test kontrolü\n" + tester.output : "## Test kontrolü\nTester yanıt üretemedi.\nAyrıntı: " + (tester?.error || "Bilinmeyen neden.")
   ].filter(Boolean);
   return {
     reply: parts.join("\n\n") || "Şu anda kullanılabilir sağlayıcı yanıt vermedi. Agents panelinden bağlantı durumlarını kontrol et.",
@@ -525,8 +671,13 @@ export async function runRoom(
   attachments: RoomAttachment[] = [],
   onEvent?: (event: RoomEvent) => void
 ) {
-  // Reserve part of Vercel's 60s function window for persistence and stream cleanup.
-  const deadlineAt = Date.now() + 48_000;
+  // The route reserves the remaining function window for Supabase persistence and stream closure.
+  const startedAt = Date.now();
+  const roomDeadlineAt = startedAt + 45_000;
+  const ultronDeadlineAt = startedAt + 11_000;
+  const planningDeadlineAt = startedAt + 23_000;
+  const reviewDeadlineAt = startedAt + 35_000;
+  const finalDeadlineAt = Math.min(roomDeadlineAt, startedAt + 44_000);
   const sharedContext = formatHistory(history);
   const base = [
     "ORTAK SOHBET GEÇMİŞİ:", sharedContext || "(Yeni konuşma)",
@@ -539,41 +690,41 @@ export async function runRoom(
   const ultron = await runAgent(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
-    reasoning, attachments, onEvent, 2, deadlineAt
+    reasoning, attachments, onEvent, 2, ultronDeadlineAt
   );
 
-  emit(onEvent, { type: "phase", phase: "Planner kapsam ve kabul ölçütlerini çıkarıyor" });
-  const planner = await runAgent(
-    "Planner",
-    base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") + "\n\nPlanı ve kabul ölçütlerini üret.",
-    reasoning, attachments, onEvent, 2, deadlineAt
-  );
+  emit(onEvent, { type: "phase", phase: "Planner ve Coder görevleri paralel hazırlıyor" });
+  const [planner, coder] = await Promise.all([
+    runAgent(
+      "Planner",
+      base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
+        "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
+      reasoning, attachments, onEvent, 2, planningDeadlineAt
+    ),
+    runAgent(
+      "Coder",
+      base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
+        "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
+      reasoning, attachments, onEvent, 2, planningDeadlineAt
+    )
+  ]);
 
-  emit(onEvent, { type: "phase", phase: "Coder çözümü hazırlıyor" });
-  const coder = await runAgent(
-    "Coder",
-    base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
-      "\n\nPLANNER ÇIKTISI:\n" + (planner.output || "Plan yok; kullanıcı isteğinden hareket et.") +
-      "\n\nSomut çözüm taslağı üret.",
-    reasoning, attachments, onEvent, 2, deadlineAt
-  );
-
-  emit(onEvent, { type: "phase", phase: "Reviewer ve Tester paralel kontrol yapıyor" });
+  emit(onEvent, { type: "phase", phase: "Reviewer ve Tester ortak çıktıları paralel kontrol ediyor" });
   const [reviewer, tester] = await Promise.all([
     runAgent("Reviewer",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği denetle.") +
-      "\n\nPLANNER:\n" + (planner.output || "Yok.") +
-      "\n\nCODER:\n" + (coder.output || "Yok."),
-      reasoning, attachments, onEvent, 2, deadlineAt),
+      "\n\nPLANNER:\n" + (planner.output || planner.error || "Yok.") +
+      "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
-      "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || "Yok.") +
-      "\n\nCODER:\n" + (coder.output || "Yok."),
-      reasoning, attachments, onEvent, 2, deadlineAt)
+      "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
+      "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
-  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, deadlineAt);
+  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, finalDeadlineAt);
   const successful = runs.filter((run) => run.status === "completed").length;
   return {
     reply: final.reply,
@@ -585,7 +736,7 @@ export async function runRoom(
   };
 }
 
-export async function runProviderBootstrap() {
+export async function runProviderBootstrap(export async function runProviderBootstrap() {
   const enabled = providers.filter((provider) => isProviderAllowed(provider) && configuredKey(provider) && modelFor(provider));
   return Promise.all(enabled.map(async (provider) => {
     const started = Date.now();
@@ -596,7 +747,10 @@ export async function runProviderBootstrap() {
         ROOM_INTRO + "\n\nKİMLİK TESTİ: Bu çalışma odasını ve görev sınırlarını aldığını doğrula.",
         "Yalnızca READY yanıtı ver.",
         24,
-        "low"
+        "low",
+        [],
+        undefined,
+        8_000
       );
       return { id: provider.id, label: provider.label, status: "online" as const, model: result.model, durationMs: Date.now() - started, costClass: provider.costClass };
     } catch (error) {
