@@ -42,7 +42,9 @@ async function readAttachments(files:File[]):Promise<RoomAttachment[]> {
 }
 
 export async function GET(request:Request) {
-  const auth=await getAuthContext().catch(()=>null);
+  let auth: Awaited<ReturnType<typeof getAuthContext>>;
+  try { auth=await getAuthContext(); }
+  catch { return json({error:"Oturum doğrulanırken sunucu hatası oluştu. Biraz sonra tekrar dene."},503); }
   if(!auth) return json({error:"Sohbet geçmişi için giriş yapmalısın."},401);
   const sessionId=new URL(request.url).searchParams.get("sessionId")||"";
   if(!isUuid(sessionId)) return json({error:"Geçersiz sohbet oturumu."},400);
@@ -59,7 +61,9 @@ export async function POST(request:Request) {
     try {if(new URL(origin).origin!==new URL(request.url).origin)return json({error:"Bu isteğe izin verilmiyor."},403);}
     catch {return json({error:"Geçersiz istek kaynağı."},400);}
   }
-  const auth=await getAuthContext().catch(()=>null);
+  let auth: Awaited<ReturnType<typeof getAuthContext>>;
+  try { auth=await getAuthContext(); }
+  catch { return json({error:"Oturum doğrulanırken sunucu hatası oluştu. Biraz sonra tekrar dene."},503); }
   if(!auth) return json({error:"Mesaj göndermek için hesabına giriş yapmalısın."},401);
 
   const contentType=request.headers.get("content-type")||"";
@@ -132,7 +136,7 @@ export async function POST(request:Request) {
           send({type:"complete",...result,requestId,memorySaved,finishedAt:Date.now()});
         } catch(error) {
           send({type:"error",message:error instanceof Error?error.message:"ULTRON işlemi tamamlayamadı.",requestId});
-        } finally {controller.close();}
+        } finally {try {controller.close();} catch { /* Client may have closed the stream. */ }}
       })();
     }
   });
