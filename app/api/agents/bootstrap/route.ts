@@ -16,7 +16,12 @@ export async function POST(request:Request) {
   try {
     const supabase=await getSupabaseServerClient();
     const {data,error}=await supabase.auth.getUser();
-    if(error||!data.user)return Response.json({error:"Giriş gerekli."},{status:401});
+    if(error) {
+      const status=(error as {status?:number}).status;
+      if(status && status<500) return Response.json({error:"Giriş gerekli."},{status:401});
+      return Response.json({error:"Supabase Auth doğrulama hizmeti yanıt vermiyor."},{status:503});
+    }
+    if(!data.user)return Response.json({error:"Giriş gerekli."},{status:401});
     const allowed=await consumeRoomRateLimit(supabase);
     if(!allowed)return Response.json({error:"Bağlantı testi için istek sınırına ulaşıldı."},{status:429});
     const results=await runProviderBootstrap();

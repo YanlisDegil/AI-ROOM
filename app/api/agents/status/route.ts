@@ -14,11 +14,16 @@ export async function GET() {
 
   const supabaseUrl=Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const publishable=Boolean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const supabase=await getSupabaseServerClient();
+  const {error:memoryError}=await supabase.from("ai_room_sessions").select("id").limit(0);
+  const databaseReady=!memoryError;
   return Response.json({
     providers:getProviderInventory(),
     memory:{
-      configured:supabaseUrl&&publishable,
+      configured:supabaseUrl&&publishable&&databaseReady,
       authConfigured:supabaseUrl&&publishable,
+      databaseReady,
+      databaseError:memoryError?"AI ROOM tabloları veya erişim politikaları bulunamadı.":null,
       type:"Supabase Auth + kullanıcı JWT + PostgreSQL RLS"
     },
     projectTools:{

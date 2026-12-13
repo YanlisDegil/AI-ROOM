@@ -47,7 +47,7 @@ Only repositories visible to the connected GitHub account can be imported. Revok
 ## Development
 Requires Node.js 20.9+.
 ```bash
-npm install
+npm ci
 npm run dev
 npm run typecheck
 npm run build

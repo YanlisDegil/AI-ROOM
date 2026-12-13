@@ -8,7 +8,12 @@ export const dynamic="force-dynamic";
 async function getAuthContext() {
   const supabase=await getSupabaseServerClient();
   const {data,error}=await supabase.auth.getUser();
-  return error||!data.user?null:{supabase,user:data.user};
+  if(error) {
+    const status=(error as {status?:number}).status;
+    if(status && status<500) return null;
+    throw new Error("Supabase Auth doğrulama hizmeti yanıt vermedi.");
+  }
+  return !data.user?null:{supabase,user:data.user};
 }
 
 export async function GET() {

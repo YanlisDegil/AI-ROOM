@@ -10,7 +10,7 @@ type Probe = {id:string;label:string;status:"online"|"error";model:string;durati
 type Agent = {id:string;title:string;responsibility:string};
 type Payload = {
   providers:Provider[];
-  memory:{configured:boolean;authConfigured:boolean;type:string};
+  memory:{configured:boolean;authConfigured:boolean;databaseReady:boolean;databaseError?:string|null;type:string};
   projectTools:{githubConfigured:boolean;vercelConfigured:boolean};
   agents:Agent[];
   note:string;
@@ -97,7 +97,7 @@ export default function AgentControlPanel() {
       <div className="panel-header"><div><div className="panel-title">Ortak altyapı</div><div className="panel-subtitle">Hesap sistemi, hafıza ve proje araçları</div></div></div>
       <div className="infra-status-list">
         <div className="infra-status-row"><span>Supabase Auth</span><strong className={data?.memory.authConfigured?"text-good":"text-warning"}>{data?.memory.authConfigured?"Anahtarlar hazır":"Kurulum gerekli"}</strong></div>
-        <div className="infra-status-row"><span>Supabase kalıcı hafıza</span><strong className={data?.memory.configured?"text-good":"text-warning"}>{data?.memory.configured?"Ortam değişkenleri hazır":"Kurulum gerekli"}</strong></div>
+        <div className="infra-status-row"><span>Supabase kalıcı hafıza</span><strong className={data?.memory.databaseReady?"text-good":"text-warning"}>{data?.memory.databaseReady?"Veritabanı erişimi doğrulandı":data?.memory.authConfigured?"Şema veya erişim kontrolü başarısız":"Kurulum gerekli"}</strong></div>
         <div className="infra-status-row"><span>GitHub araç geçidi</span><strong className="text-warning">{data?.projectTools.githubConfigured?"Token tanımlı · geçit henüz kapalı":"Henüz yapılandırılmadı"}</strong></div>
         <div className="infra-status-row"><span>Vercel araç geçidi</span><strong className="text-warning">{data?.projectTools.vercelConfigured?"Token tanımlı · geçit henüz kapalı":"Henüz yapılandırılmadı"}</strong></div>
       </div>
