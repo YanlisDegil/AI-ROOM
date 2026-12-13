@@ -33,6 +33,8 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci --no-audit
+      - name: Unit test provider budgets and failover policy
+        run: npm run test:budget
       - name: TypeScript check
         run: npm run typecheck
       - name: Production build
