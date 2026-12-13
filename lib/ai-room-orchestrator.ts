@@ -255,7 +255,8 @@ async function requestModel(
   prompt: string,
   maxOutputTokens = 1500,
   reasoning: ReasoningLevel = "medium",
-  attachments: RoomAttachment[] = []
+  attachments: RoomAttachment[] = [],
+  deadlineAt?: number
 ) {
   const { provider, key } = candidate;
   const model = modelFor(provider);
@@ -320,12 +321,14 @@ async function requestModel(
     };
   }
 
+  const remainingMs = deadlineAt === undefined ? 6000 : deadlineAt - Date.now();
+  if (remainingMs <= 0) throw new Error("Ortak görev süresi doldu.");
   const response = await fetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
     cache: "no-store",
-    signal: AbortSignal.timeout(6000)
+    signal: AbortSignal.timeout(Math.min(6000, remainingMs))
   });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
@@ -354,7 +357,8 @@ async function runAgent(
   reasoning: ReasoningLevel,
   attachments: RoomAttachment[],
   onEvent?: (event: RoomEvent) => void,
-  maxAttempts = 2
+  maxAttempts = 2,
+  deadlineAt?: number
 ): Promise<AgentRun> {
   const started = Date.now();
   const candidates = getCandidates(agent, attachments);
@@ -363,6 +367,10 @@ async function runAgent(
 
   emit(onEvent, { type: "agent", agent, status: "queued", detail: "Görev sıraya alındı." });
   for (const candidate of candidates.slice(0, maxAttempts)) {
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      lastError = "Ortak görev süresi doldu; kalan yedek denemeler durduruldu.";
+      break;
+    }
     const model = modelFor(candidate.provider);
     tried.push(candidate.provider.label);
     emit(onEvent, {
@@ -381,7 +389,8 @@ async function runAgent(
         prompt,
         agent === "ULTRON" ? 1200 : 1000,
         reasoning,
-        attachments
+        attachments,
+        deadlineAt
       );
       const run: AgentRun = {
         agent,
@@ -421,7 +430,8 @@ async function synthesizeAnswer(
   message: string,
   runs: AgentRun[],
   reasoning: ReasoningLevel,
-  onEvent?: (event: RoomEvent) => void
+  onEvent?: (event: RoomEvent) => void,
+  deadlineAt?: number
 ) {
   const candidates = getCandidates("ULTRON").slice(0, 2);
   const [ultron, planner, coder, reviewer, tester] = runs;
@@ -457,7 +467,9 @@ async function synthesizeAnswer(
         ROOM_INTRO + "\n\nSen nihai cevap editörüsün. İç düşünce zincirini açıklama; karar ve sonucu sade şekilde sun.",
         prompt,
         1800,
-        reasoning
+        reasoning,
+        [],
+        deadlineAt
       );
       return { reply: result.output, provider: candidate.provider.id, model: result.model };
     } catch (error) {
@@ -495,6 +507,8 @@ export async function runRoom(
   attachments: RoomAttachment[] = [],
   onEvent?: (event: RoomEvent) => void
 ) {
+  // Reserve part of Vercel's 60s function window for persistence and stream cleanup.
+  const deadlineAt = Date.now() + 48_000;
   const sharedContext = formatHistory(history);
   const base = [
     "ORTAK SOHBET GEÇMİŞİ:", sharedContext || "(Yeni konuşma)",
@@ -507,14 +521,14 @@ export async function runRoom(
   const ultron = await runAgent(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
-    reasoning, attachments, onEvent
+    reasoning, attachments, onEvent, 2, deadlineAt
   );
 
   emit(onEvent, { type: "phase", phase: "Planner kapsam ve kabul ölçütlerini çıkarıyor" });
   const planner = await runAgent(
     "Planner",
     base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") + "\n\nPlanı ve kabul ölçütlerini üret.",
-    reasoning, attachments, onEvent
+    reasoning, attachments, onEvent, 2, deadlineAt
   );
 
   emit(onEvent, { type: "phase", phase: "Coder çözümü hazırlıyor" });
@@ -523,7 +537,7 @@ export async function runRoom(
     base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
       "\n\nPLANNER ÇIKTISI:\n" + (planner.output || "Plan yok; kullanıcı isteğinden hareket et.") +
       "\n\nSomut çözüm taslağı üret.",
-    reasoning, attachments, onEvent
+    reasoning, attachments, onEvent, 2, deadlineAt
   );
 
   emit(onEvent, { type: "phase", phase: "Reviewer ve Tester paralel kontrol yapıyor" });
@@ -532,16 +546,16 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği denetle.") +
       "\n\nPLANNER:\n" + (planner.output || "Yok.") +
       "\n\nCODER:\n" + (coder.output || "Yok."),
-      reasoning, attachments, onEvent),
+      reasoning, attachments, onEvent, 2, deadlineAt),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || "Yok.") +
       "\n\nCODER:\n" + (coder.output || "Yok."),
-      reasoning, attachments, onEvent)
+      reasoning, attachments, onEvent, 2, deadlineAt)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
-  const final = await synthesizeAnswer(message, runs, reasoning, onEvent);
+  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, deadlineAt);
   const successful = runs.filter((run) => run.status === "completed").length;
   return {
     reply: final.reply,

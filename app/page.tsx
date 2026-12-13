@@ -284,7 +284,7 @@ export default function Home() {
     const codeExtensions = ["txt", "md", "json", "csv", "js", "jsx", "ts", "tsx", "py", "html", "css", "sql", "xml", "yaml", "yml", "log", "sh"];
     const allowed = selected.filter((file) => {
       const ext = file.name.toLowerCase().split(".").pop() || "";
-      return supportedImages.includes(file.type) || file.type === "application/pdf" || codeExtensions.includes(ext);
+      return supportedImages.includes(file.type) || file.type === "application/pdf" || ext === "pdf" || codeExtensions.includes(ext);
     });
     const rejectedCount = selected.length - allowed.length;
     const combined = [...attachments, ...allowed];
@@ -566,7 +566,7 @@ export default function Home() {
               <div className="conversation-list">
                 {sessions.map((item)=>(
                   <button className={`conversation-item ${activeSessionId===item.id?"selected":""}`} key={item.id}
-                    onClick={()=>setActiveSessionId(item.id)} type="button">
+                    onClick={()=>setActiveSessionId(item.id)} type="button" disabled={sending || sessionBusy}>
                     <span>{item.title || "Yeni konuşma"}</span><small>{new Date(item.updated_at).toLocaleDateString("tr-TR",{day:"2-digit",month:"short"})}</small>
                   </button>
                 ))}
