@@ -199,7 +199,6 @@ function modelFor(provider: ProviderConfig) {
 
 function getCandidates(agent: AgentId, attachments: RoomAttachment[] = []): Candidate[] {
   const result: Candidate[] = [];
-  const seen = new Set<string>();
   const needsGeminiBinary = attachments.some((item) => item.kind === "pdf");
   for (const id of rolePriority[agent]) {
     const provider = providers.find((item) => item.id === id);
@@ -207,8 +206,7 @@ function getCandidates(agent: AgentId, attachments: RoomAttachment[] = []): Cand
     if (needsGeminiBinary && provider.id !== "gemini") continue;
     const key = configuredKey(provider);
     const model = modelFor(provider);
-    if (!key || !model || seen.has(key)) continue;
-    seen.add(key);
+    if (!key || !model) continue;
     result.push({ provider, key });
   }
   const ready = result.filter((candidate) => (providerCooldowns.get(candidate.provider.id) || 0) <= Date.now());
@@ -752,8 +750,10 @@ export async function runProviderBootstrap() {
         undefined,
         8_000
       );
+      providerCooldowns.delete(provider.id);
       return { id: provider.id, label: provider.label, status: "online" as const, model: result.model, durationMs: Date.now() - started, costClass: provider.costClass };
     } catch (error) {
+      rememberProviderFailure(provider, error);
       return { id: provider.id, label: provider.label, status: "error" as const, model: modelFor(provider), durationMs: Date.now() - started, error: safeError(error), costClass: provider.costClass };
     }
   }));
