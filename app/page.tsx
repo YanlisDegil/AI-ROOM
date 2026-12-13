@@ -255,6 +255,32 @@ export default function Home() {
       .catch(() => {});
   }, [session?.user?.id]);
 
+  async function resendConfirmationEmail() {
+    if (!supabase || authBusy) return;
+    const email = authEmail.trim();
+    if (!email) {
+      setAuthError("Önce e-posta adresini yaz.");
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError("");
+    setAuthMessage("");
+    try {
+      const redirectBase = (process.env.NEXT_PUBLIC_AUTH_REDIRECT_URL || "https://ai-room-auth.vercel.app").replace(/\/+$/, "");
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email,
+        options: { emailRedirectTo: `${redirectBase}/` }
+      });
+      if (error) throw error;
+      setAuthMessage("Yeni doğrulama e-postası istendi. Gelen kutunu ve gereksiz e-posta klasörünü kontrol et.");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Doğrulama e-postası yeniden gönderilemedi.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!supabase || authBusy) return;
@@ -501,6 +527,9 @@ export default function Home() {
             <button className="primary-button auth-submit" disabled={authBusy || !authConfigured}>{authBusy ? "İşleniyor..." : authMode==="signin" ? "Giriş yap" : "Hesap oluştur"}</button>
           </form>
           {authMessage && <div className="auth-success" role="status">{authMessage}</div>}
+          <button className="auth-switch" onClick={resendConfirmationEmail} disabled={authBusy || !authEmail.trim()} type="button">
+            Doğrulama e-postasını yeniden gönder
+          </button>
           <button className="auth-switch" onClick={()=>{setAuthMode(authMode==="signin"?"signup":"signin");setAuthError("");setAuthMessage("");}} type="button">
             {authMode==="signin" ? "İlk kez mi geliyorsun? Hesap oluştur" : "Zaten hesabın var mı? Giriş yap"}
           </button>
