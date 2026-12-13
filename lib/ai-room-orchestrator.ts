@@ -1,3 +1,17 @@
+import {
+  AGENT_OUTPUT_TOKENS,
+  FINAL_OUTPUT_TOKENS,
+  ULTRON_OUTPUT_TOKENS,
+  canStartAgent,
+  canStartFinal,
+  consumeAgentCall,
+  consumeFinalCall,
+  createTaskBudget,
+  providerCooldownMs,
+  providerTimeoutCapMs,
+  type TaskBudget
+} from "@/lib/ai-room-budget";
+
 export type ProviderId = "gemini" | "openrouter" | "groq" | "deepseek" | "openai" | "ollama";
 export type AgentId = "ULTRON" | "Planner" | "Coder" | "Reviewer" | "Tester";
 export type ReasoningLevel = "low" | "medium" | "high" | "very-high";
@@ -49,58 +63,7 @@ type Candidate = {
   key: string;
 };
 
-type BudgetStage = AgentId | "FINAL";
-
-type TaskBudget = {
-  remainingCalls: number;
-  remainingOutputTokens: number;
-  // Each stage owns its retry slots; parallel agents cannot consume one another's allowance.
-  remainingStageCalls: Record<BudgetStage, number>;
-};
-
-const MIN_REQUIRED_AGENT_CALLS = 6; // five agents plus one final synthesis
-// Keep each completion compact, but leave room for provider fallbacks.
-const ULTRON_OUTPUT_TOKENS = 600;
-const AGENT_OUTPUT_TOKENS = 600;
-const FINAL_OUTPUT_TOKENS = 1000;
-const MIN_REQUIRED_OUTPUT_TOKENS =
-  ULTRON_OUTPUT_TOKENS + 4 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS;
-
-function createTaskBudget(): TaskBudget {
-  const configuredCalls = Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 12;
-  const configuredTokens = Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 9000;
-  const totalCalls = Math.max(MIN_REQUIRED_AGENT_CALLS, Math.min(12, Math.floor(configuredCalls)));
-  const remainingStageCalls: Record<BudgetStage, number> = {
-    ULTRON: 1,
-    Planner: 1,
-    Coder: 1,
-    Reviewer: 1,
-    Tester: 1,
-    FINAL: 1
-  };
-
-  // Distribute extra calls as isolated fallback slots. Prioritize Reviewer and Tester,
-  // whose independent checks must survive a single provider outage.
-  let extraCalls = totalCalls - MIN_REQUIRED_AGENT_CALLS;
-  const retryOrder: BudgetStage[] = ["Reviewer", "Tester", "ULTRON", "Planner", "Coder", "FINAL"];
-  for (const stage of retryOrder) {
-    if (extraCalls <= 0) break;
-    remainingStageCalls[stage] += 1;
-    extraCalls -= 1;
-  }
-
-  return {
-    remainingCalls: totalCalls,
-    remainingOutputTokens: Math.max(
-      MIN_REQUIRED_OUTPUT_TOKENS,
-      Math.min(12000, Math.floor(configuredTokens))
-    ),
-    remainingStageCalls
-  };
-}
-
 const REQUEST_TIMEOUT_MS = 12_000;
-const PROVIDER_COOLDOWN_MS = 30_000;
 const providerCooldowns = new Map<ProviderId, number>();
 
 function getAttemptTimeoutMs(deadlineAt: number | undefined, attemptIndex: number, attemptCount: number, capMs = REQUEST_TIMEOUT_MS) {
@@ -113,14 +76,13 @@ function getAttemptTimeoutMs(deadlineAt: number | undefined, attemptIndex: numbe
 }
 
 function rememberProviderFailure(provider: ProviderConfig, error: unknown) {
-  const failure = error as { status?: number; retryable?: boolean };
-  const cooldownMs = failure.status === 401 || failure.status === 403
-    ? 90_000
-    : failure.status === 400 || failure.status === 404
-      ? 60_000
-      : failure.retryable
-        ? PROVIDER_COOLDOWN_MS
-        : 20_000;
+  const failure = error as { status?: number; code?: string; retryable?: boolean };
+  const cooldownMs = providerCooldownMs(
+    provider.id,
+    failure.status,
+    failure.code,
+    failure.retryable ?? false
+  );
   providerCooldowns.set(provider.id, Date.now() + cooldownMs);
 }
 
@@ -279,12 +241,11 @@ function getCandidates(
   // Cooldown is a preference, not a hard exclusion: every independent agent gets its
   // own provider attempts. Healthy providers are tried first; cooling providers remain
   // available as half-open fallbacks so one agent's failure cannot starve later agents.
-  const now = Date.now();
-  return result.sort((a, b) => {
-    const aCooling = (providerCooldowns.get(a.provider.id) || 0) > now;
-    const bCooling = (providerCooldowns.get(b.provider.id) || 0) > now;
-    return Number(aCooling) - Number(bCooling);
-  });
+  // Try providers whose cooldown expires soonest; available providers (expiry 0) go first.
+  return result.sort((a, b) =>
+    (providerCooldowns.get(a.provider.id) || 0) -
+    (providerCooldowns.get(b.provider.id) || 0)
+  );
 }
 
 function describeCandidateAvailability(
@@ -645,8 +606,35 @@ async function runAgent(
   for (let index = 0; index < candidates.length; index++) {
     if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
     const candidate = candidates[index];
+    const now = Date.now();
+    const coolingUntil = providerCooldowns.get(candidate.provider.id) || 0;
+    const coolingFallback = coolingUntil > now;
+    const healthyFallbackRemains = candidates.slice(index + 1).some(
+      (item) => (providerCooldowns.get(item.provider.id) || 0) <= now
+    );
+    if (coolingFallback && healthyFallbackRemains) {
+      emit(onEvent, {
+        type: "provider",
+        agent,
+        provider: candidate.provider.id,
+        providerLabel: candidate.provider.label,
+        model: modelFor(candidate.provider),
+        status: "skipped",
+        detail: "Sağlayıcı geçici bekleme süresinde; sağlıklı yedek deneniyor."
+      });
+      continue;
+    }
     const remainingMs = deadlineAt === undefined ? REQUEST_TIMEOUT_MS : deadlineAt - Date.now();
-    const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length);
+    const hasBinaryAttachment = attachments.some(
+      (item) => item.kind === "image" || item.kind === "pdf"
+    );
+    const timeoutCapMs = providerTimeoutCapMs(
+      candidate.provider.id,
+      reasoning,
+      hasBinaryAttachment,
+      coolingFallback
+    );
+    const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, timeoutCapMs);
     if (remainingMs < 500 || timeoutMs < 500) {
       lastError = "Ortak görev süresi doldu; kalan yedek denemeler başlatılmadı.";
       break;
@@ -654,24 +642,16 @@ async function runAgent(
 
     const model = modelFor(candidate.provider);
     const requestedTokens = agent === "ULTRON" ? ULTRON_OUTPUT_TOKENS : AGENT_OUTPUT_TOKENS;
-    if (budget && (budget.remainingCalls <= 0 || budget.remainingStageCalls[agent] <= 0)) {
-      lastError = "Sağlayıcı çağrı bütçesi yetersiz: " + agent +
-        " ajanının ayrılmış çağrı hakkı tükendi.";
-      break;
-    }
-    if (budget && budget.remainingOutputTokens < requestedTokens + reserveOutputTokens) {
-      lastError = "Çıktı token bütçesi yetersiz: " + budget.remainingOutputTokens +
-        " token kaldı; bu görev için " + requestedTokens +
-        ", sonraki ajanlar için " + reserveOutputTokens + " token gerekiyor.";
+    const budgetCheck = budget
+      ? canStartAgent(budget, agent, requestedTokens, reserveOutputTokens)
+      : null;
+    if (budgetCheck && !budgetCheck.ok) {
+      lastError = budgetCheck.reason;
       break;
     }
 
     const outputTokens = requestedTokens;
-    if (budget) {
-      budget.remainingCalls -= 1;
-      budget.remainingStageCalls[agent] -= 1;
-      budget.remainingOutputTokens -= outputTokens;
-    }
+    if (budget) consumeAgentCall(budget, agent, outputTokens);
     tried.push(candidate.provider.label);
     const attemptStartedAt = Date.now();
     emit(onEvent, {
@@ -792,19 +772,24 @@ async function synthesizeAnswer(
   for (let index = 0; index < candidates.length; index++) {
     if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
     const candidate = candidates[index];
-    const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, 9_000);
+    const now = Date.now();
+    const coolingUntil = providerCooldowns.get(candidate.provider.id) || 0;
+    const coolingFallback = coolingUntil > now;
+    const healthyFallbackRemains = candidates.slice(index + 1).some(
+      (item) => (providerCooldowns.get(item.provider.id) || 0) <= now
+    );
+    if (coolingFallback && healthyFallbackRemains) continue;
+    const timeoutCapMs = providerTimeoutCapMs(
+      candidate.provider.id,
+      reasoning,
+      false,
+      coolingFallback
+    );
+    const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, timeoutCapMs);
     if (timeoutMs < 500) break;
-    if (budget && (
-      budget.remainingCalls <= 0 ||
-      budget.remainingStageCalls.FINAL <= 0 ||
-      budget.remainingOutputTokens < 128
-    )) break;
+    if (budget && !canStartFinal(budget).ok) break;
     const outputTokens = budget ? Math.min(FINAL_OUTPUT_TOKENS, budget.remainingOutputTokens) : FINAL_OUTPUT_TOKENS;
-    if (budget) {
-      budget.remainingCalls -= 1;
-      budget.remainingStageCalls.FINAL -= 1;
-      budget.remainingOutputTokens -= outputTokens;
-    }
+    if (budget) consumeFinalCall(budget, outputTokens);
     emit(onEvent, {
       type: "provider",
       agent: "ULTRON",
@@ -878,7 +863,10 @@ export async function runRoom(
   // The route reserves the remaining function window for Supabase persistence and stream closure.
   if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
   const startedAt = Date.now();
-  const budget = createTaskBudget();
+  const budget = createTaskBudget(
+    Number(envValue("AI_ROOM_MAX_TASK_PROVIDER_CALLS")) || 12,
+    Number(envValue("AI_ROOM_MAX_TASK_OUTPUT_TOKENS")) || 9000
+  );
   // maxDuration is 60s. Keep 8–10 seconds for persistence/stream shutdown after the AI work.
   const roomDeadlineAt = startedAt + 52_000;
   const ultronDeadlineAt = startedAt + 13_000;
