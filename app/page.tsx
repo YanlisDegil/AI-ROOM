@@ -621,7 +621,7 @@ export default function Home() {
                 {sessions.map((item)=>(
                   <button className={`conversation-item ${activeSessionId===item.id?"selected":""}`} key={item.id}
                     onClick={()=>setActiveSessionId(item.id)} type="button" disabled={sending || sessionBusy}>
-                    <span>{item.title || "Yeni konuşma"}</span><small>{new Date(item.updated_at).toLocaleDateString("tr-TR",{day:"2-digit",month:"short"})}</small>
+                    <span title={item.title || "Yeni konuşma"}>{item.title || "Yeni konuşma"}</span><small>{new Date(item.updated_at).toLocaleDateString("tr-TR",{day:"2-digit",month:"short"})}</small>
                   </button>
                 ))}
                 {!sessions.length && <div className="empty-state">Henüz sohbet yok.</div>}
