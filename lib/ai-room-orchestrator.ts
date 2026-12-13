@@ -896,14 +896,14 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
         "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
       reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget,
-      3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
+      2 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
     ),
     runAgent(
       "Coder",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
         "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
       reasoning, attachments, onEvent, 2, planningDeadlineAt, signal, budget,
-      3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
+      2 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
     )
   ]);
 
