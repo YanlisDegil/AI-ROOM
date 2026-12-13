@@ -23,8 +23,7 @@ async function getAuthContext() {
   }
   return !data.user?null:{supabase,user:data.user};
 }
-async function readAttachments(form:FormData):Promise<RoomAttachment[]> {
-  const files=form.getAll("files").filter((entry):entry is File=>entry instanceof File&&entry.size>0);
+async function readAttachments(files:File[]):Promise<RoomAttachment[]> {
   if(files.length>5) throw new Error("Bir mesaja en fazla 5 dosya ekleyebilirsin.");
   if(files.reduce((total,file)=>total+file.size,0)>3*1024*1024) throw new Error("Eklerin toplam boyutu 3 MB sınırını aşamaz.");
   const attachments:RoomAttachment[]=[];
@@ -63,20 +62,46 @@ export async function POST(request:Request) {
   const auth=await getAuthContext().catch(()=>null);
   if(!auth) return json({error:"Mesaj göndermek için hesabına giriş yapmalısın."},401);
 
-  let form:FormData;
-  try {form=await request.formData();}
-  catch {return json({error:"Geçersiz form verisi."},400);}
+  const contentType=request.headers.get("content-type")||"";
+  let rawMessage:unknown="";
+  let rawSessionId:unknown="";
+  let rawReasoning:unknown="medium";
+  let uploadedFiles:File[]=[];
 
-  const message=String(form.get("message")||"").trim();
-  const sessionId=String(form.get("sessionId")||"");
-  const rawReasoning=String(form.get("reasoning")||"medium");
-  const reasoning:ReasoningLevel=["low","medium","high","very-high"].includes(rawReasoning)?rawReasoning as ReasoningLevel:"medium";
-  if(!message||message.length>4000)return json({error:"Mesaj 1–4000 karakter arasında olmalı."},400);
-  if(!isUuid(sessionId))return json({error:"Geçersiz sohbet oturumu."},400);
+  try {
+    if(contentType.includes("application/json")) {
+      const body=await request.json() as Record<string,unknown>;
+      rawMessage=body.message;
+      rawSessionId=body.sessionId;
+      rawReasoning=body.reasoning??"medium";
+    } else {
+      const form=await request.formData();
+      rawMessage=form.get("message");
+      rawSessionId=form.get("sessionId");
+      rawReasoning=form.get("reasoning")??"medium";
+      uploadedFiles=form.getAll("files").filter((entry):entry is File=>entry instanceof File&&entry.size>0);
+    }
+  } catch {
+    return json({error:"İstek gövdesi okunamadı. Sayfayı yenileyip tekrar dene."},400);
+  }
+
+  const typedMessage=typeof rawMessage==="string"?rawMessage.trim():"";
+  const sessionId=typeof rawSessionId==="string"?rawSessionId:"";
+  const rawReasoningValue=typeof rawReasoning==="string"?rawReasoning:"medium";
+  const reasoning:ReasoningLevel=["low","medium","high","very-high"].includes(rawReasoningValue)?rawReasoningValue as ReasoningLevel:"medium";
+
+  if(typedMessage.length>4000) {
+    return json({error:`Mesajın ${typedMessage.length} karakter. Sınır 4.000 karakter; mesajı kısaltıp yeniden gönder.`},413);
+  }
+  if(!typedMessage && uploadedFiles.length===0) {
+    return json({error:"Mesaj içeriği sunucuya boş ulaştı. Metni yeniden yazıp gönder veya bir dosya ekle."},400);
+  }
+  const message=typedMessage||"Ekli dosyaları incele.";
 
   let attachments:RoomAttachment[];
-  try {attachments=await readAttachments(form);}
+  try {attachments=await readAttachments(uploadedFiles);}
   catch(error){return json({error:error instanceof Error?error.message:"Dosya okunamadı."},400);}
+  if(!isUuid(sessionId))return json({error:"Geçersiz sohbet oturumu. Sayfayı yenileyip yeni sohbet aç."},400);
 
   let history:Array<{role:"user"|"assistant";text:string}>=[];
   try {

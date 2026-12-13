@@ -190,17 +190,22 @@ function getCandidates(agent: AgentId, attachments: RoomAttachment[] = []): Cand
 }
 
 export function getProviderInventory() {
-  return providers.map((provider) => ({
-    id: provider.id,
-    label: provider.label,
-    configured: Boolean(configuredKey(provider)),
-    enabled: isProviderAllowed(provider),
-    costClass: provider.costClass,
-    model: modelFor(provider) || "Model kimliği bekleniyor",
-    roleAssignments: (Object.keys(rolePriority) as AgentId[]).filter((agent) =>
-      rolePriority[agent].includes(provider.id)
-    )
-  }));
+  return providers.map((provider) => {
+    const configuredEnvKey = provider.envKeys.find((name) => Boolean(envValue(name))) || null;
+    return {
+      id: provider.id,
+      label: provider.label,
+      configured: Boolean(configuredEnvKey),
+      configuredEnvKey,
+      expectedEnvKeys: provider.envKeys,
+      enabled: isProviderAllowed(provider),
+      costClass: provider.costClass,
+      model: modelFor(provider) || "Model kimliği bekleniyor",
+      roleAssignments: (Object.keys(rolePriority) as AgentId[]).filter((agent) =>
+        rolePriority[agent].includes(provider.id)
+      )
+    };
+  });
 }
 
 function reasoningForApi(level: ReasoningLevel): "low" | "medium" | "high" {

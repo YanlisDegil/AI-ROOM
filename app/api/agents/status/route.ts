@@ -18,6 +18,7 @@ export async function GET() {
   const {error:memoryError}=await supabase.from("ai_room_sessions").select("id").limit(0);
   const databaseReady=!memoryError;
   return Response.json({
+    environment:process.env.VERCEL_ENV||"unknown",
     providers:getProviderInventory(),
     memory:{
       configured:supabaseUrl&&publishable&&databaseReady,

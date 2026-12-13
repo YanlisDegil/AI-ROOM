@@ -368,6 +368,10 @@ export default function Home() {
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
+    if (text.length > 4000) {
+      setSystemNotice(`Mesajın ${text.length} karakter. En fazla 4.000 karakter gönderebilirsin.`);
+      return;
+    }
     if (!text && !attachments.length) return;
     if (sending || !activeSessionId) return;
 
@@ -687,7 +691,7 @@ export default function Home() {
                 )}
                 <textarea
                   value={draft}
-                  onChange={(event)=>setDraft(event.target.value)}
+                  onChange={(event)=>{setDraft(event.target.value);if(systemNotice) setSystemNotice("");}}
                   onKeyDown={(event)=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();void sendMessage(event as unknown as FormEvent<HTMLFormElement>);}}}
                   placeholder="ULTRON'a bir görev ver..."
                   rows={3}

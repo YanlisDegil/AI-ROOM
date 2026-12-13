@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useState } from "react";
 
 type Provider = {
-  id:string;label:string;configured:boolean;enabled:boolean;
+  id:string;label:string;configured:boolean;configuredEnvKey:string|null;expectedEnvKeys:string[];enabled:boolean;
   costClass:"free-tier"|"potentially-paid";model:string;roleAssignments:string[];
 };
 type Probe = {id:string;label:string;status:"online"|"error";model:string;durationMs?:number;error?:string};
 type Agent = {id:string;title:string;responsibility:string};
 type Payload = {
+  environment:string;
   providers:Provider[];
   memory:{configured:boolean;authConfigured:boolean;databaseReady:boolean;databaseError?:string|null;type:string};
   projectTools:{githubConfigured:boolean;vercelConfigured:boolean};
@@ -79,13 +80,13 @@ export default function AgentControlPanel() {
       })}</div>
     </section>
     <section className="panel">
-      <div className="panel-header"><div><div className="panel-title">Model sağlayıcıları</div><div className="panel-subtitle">Anahtarlar sadece sunucu tarafında okunur</div></div><span className="tag">{data?.providers.filter(p=>p.configured).length??0} anahtar tanımlı</span></div>
+      <div className="panel-header"><div><div className="panel-title">Model sağlayıcıları</div><div className="panel-subtitle">Çalışma ortamı: {data?.environment==="preview"?"Preview":data?.environment==="production"?"Production":data?.environment||"Bilinmiyor"} · Anahtar değerleri yalnızca sunucuda okunur</div></div><span className="tag">{data?.providers.filter(p=>p.configured).length??0} anahtar tanımlı</span></div>
       <div className="provider-status-list">{(data?.providers||[]).map(provider=>{
         const probe=probeById.get(provider.id);
         const status=probe?.status==="online"?"Bağlantı başarılı":probe?.status==="error"?"Bağlantı hatası":!provider.configured?"Anahtar yok":!provider.enabled?"Ücretli kullanım kapalı":"Anahtar tanımlı · test bekliyor";
         const state=probe?.status==="online"?"online":probe?.status==="error"?"offline":"pending";
         return <div className="provider-status-row" key={provider.id}>
-          <div className="provider-status-main"><strong>{provider.label}</strong><span>{provider.model} · {provider.costClass==="potentially-paid"?"Ücretli olabilir":"Ücretsiz kota olabilir"}</span></div>
+          <div className="provider-status-main"><strong>{provider.label}</strong><span>{provider.model} · {provider.costClass==="potentially-paid"?"Ücretli olabilir":"Ücretsiz kota olabilir"}</span><small>{provider.configured?(`Algılanan değişken: ${provider.configuredEnvKey}`):(`Beklenen Vercel değişkeni: ${provider.expectedEnvKeys.join(" veya ")}`)}</small></div>
           <div className={`live-state ${state}`}>{status}</div>
           {probe?.durationMs!==undefined&&<small>{probe.durationMs} ms</small>}
           {probe?.error&&<small className="provider-error">{probe.error}</small>}
