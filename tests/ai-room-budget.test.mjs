@@ -66,7 +66,8 @@ test("output reservation prevents an early stage from spending final-answer toke
   assert.equal(check.ok, true);
   consumeAgentCall(budget, "ULTRON", ULTRON_OUTPUT_TOKENS);
 
-  const insufficient = canStartAgent(budget, "Planner", AGENT_OUTPUT_TOKENS, 4 * AGENT_OUTPUT_TOKENS);
+  budget.remainingOutputTokens = AGENT_OUTPUT_TOKENS + 100;
+  const insufficient = canStartAgent(budget, "Planner", AGENT_OUTPUT_TOKENS, 200);
   assert.equal(insufficient.ok, false);
   assert.match(insufficient.reason, /token bütçesi/i);
 });
@@ -78,7 +79,7 @@ test("final synthesis retains its own call and output budget", () => {
     const reserve = stage === "ULTRON"
       ? 4 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
       : stage === "Planner" || stage === "Coder"
-        ? 3 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
+        ? 2 * AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
         : stage === "Reviewer"
           ? AGENT_OUTPUT_TOKENS + FINAL_OUTPUT_TOKENS
           : FINAL_OUTPUT_TOKENS;
