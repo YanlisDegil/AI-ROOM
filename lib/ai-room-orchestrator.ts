@@ -345,7 +345,8 @@ async function requestModel(
   reasoning: ReasoningLevel = "medium",
   attachments: RoomAttachment[] = [],
   deadlineAt?: number,
-  timeoutCapMs = REQUEST_TIMEOUT_MS
+  timeoutCapMs = REQUEST_TIMEOUT_MS,
+  externalSignal?: AbortSignal
 ) {
   const { provider, key } = candidate;
   const model = modelFor(provider);
@@ -422,6 +423,7 @@ async function requestModel(
 
   const requestStartedAt = Date.now();
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const requestSignal = externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
   let response: Response;
   try {
     response = await fetch(url, {
@@ -429,7 +431,7 @@ async function requestModel(
       headers,
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: timeoutSignal
+      signal: requestSignal
     });
   } catch (error) {
     const cause = error as Error & { cause?: { code?: string } };
@@ -452,7 +454,7 @@ async function requestModel(
   } catch (error) {
     const bodyError = error as Error & { cause?: { code?: string } };
     const elapsedMs = Date.now() - requestStartedAt;
-    const aborted = timeoutSignal.aborted || bodyError?.name === "TimeoutError" || bodyError?.name === "AbortError";
+    const aborted = requestSignal.aborted || bodyError?.name === "TimeoutError" || bodyError?.name === "AbortError";
     const causeCode = bodyError?.cause?.code || bodyError?.name || "UNKNOWN";
     if (aborted) {
       throw new ProviderRequestError(
@@ -562,7 +564,8 @@ async function runAgent(
   attachments: RoomAttachment[],
   onEvent?: (event: RoomEvent) => void,
   maxAttempts = 2,
-  deadlineAt?: number
+  deadlineAt?: number,
+  signal?: AbortSignal
 ): Promise<AgentRun> {
   const started = Date.now();
   // Candidate selection is independent per agent; failure in one role never blocks another.
@@ -574,6 +577,7 @@ async function runAgent(
 
   emit(onEvent, { type: "agent", agent, status: "queued", detail: "Görev sıraya alındı." });
   for (let index = 0; index < candidates.length; index++) {
+    if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
     const candidate = candidates[index];
     const remainingMs = deadlineAt === undefined ? REQUEST_TIMEOUT_MS : deadlineAt - Date.now();
     const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length);
@@ -603,7 +607,8 @@ async function runAgent(
         reasoning,
         attachments,
         deadlineAt,
-        timeoutMs
+        timeoutMs,
+        signal
       );
       providerCooldowns.delete(candidate.provider.id);
       const run: AgentRun = {
@@ -627,6 +632,7 @@ async function runAgent(
       });
       return run;
     } catch (error) {
+      if (signal?.aborted) throw error;
       lastError = safeError(error);
       rememberProviderFailure(candidate.provider, error);
       const providerError = error as { code?: string; status?: number; retryable?: boolean };
@@ -676,7 +682,8 @@ async function synthesizeAnswer(
   runs: AgentRun[],
   reasoning: ReasoningLevel,
   onEvent?: (event: RoomEvent) => void,
-  deadlineAt?: number
+  deadlineAt?: number,
+  signal?: AbortSignal
 ) {
   const candidates = getCandidates("ULTRON").slice(0, 2);
   const [ultron, planner, coder, reviewer, tester] = runs;
@@ -697,6 +704,7 @@ async function synthesizeAnswer(
 
   emit(onEvent, { type: "phase", phase: "ULTRON sonuçları birleştiriyor" });
   for (let index = 0; index < candidates.length; index++) {
+    if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
     const candidate = candidates[index];
     const timeoutMs = getAttemptTimeoutMs(deadlineAt, index, candidates.length, 9_000);
     if (timeoutMs < 500) break;
@@ -718,7 +726,8 @@ async function synthesizeAnswer(
         reasoning,
         [],
         deadlineAt,
-        timeoutMs
+        timeoutMs,
+        signal
       );
       providerCooldowns.delete(candidate.provider.id);
       emit(onEvent, {
@@ -732,6 +741,7 @@ async function synthesizeAnswer(
       });
       return { reply: result.output, provider: candidate.provider.id, model: result.model };
     } catch (error) {
+      if (signal?.aborted) throw error;
       rememberProviderFailure(candidate.provider, error);
       emit(onEvent, {
         type: "provider",
@@ -765,9 +775,11 @@ export async function runRoom(
   history: Array<{ role: string; text: string }>,
   reasoning: ReasoningLevel = "medium",
   attachments: RoomAttachment[] = [],
-  onEvent?: (event: RoomEvent) => void
+  onEvent?: (event: RoomEvent) => void,
+  signal?: AbortSignal
 ) {
   // The route reserves the remaining function window for Supabase persistence and stream closure.
+  if (signal?.aborted) throw new DOMException("İstemci bağlantıyı kapattı.", "AbortError");
   const startedAt = Date.now();
   // maxDuration is 60s. Keep 8–10 seconds for persistence/stream shutdown after the AI work.
   const roomDeadlineAt = startedAt + 52_000;
@@ -787,7 +799,7 @@ export async function runRoom(
   const ultron = await runAgent(
     "ULTRON",
     base + "\n\nKullanıcı isteğini çözümle. Planner, Coder, Reviewer ve Tester için ayrı, net görev talimatları içeren bir komuta planı hazırla.",
-    reasoning, attachments, onEvent, 2, ultronDeadlineAt
+    reasoning, attachments, onEvent, 2, ultronDeadlineAt, signal
   );
 
   emit(onEvent, { type: "phase", phase: "Planner ve Coder görevleri paralel hazırlıyor" });
@@ -796,13 +808,13 @@ export async function runRoom(
       "Planner",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Kullanıcı isteğini doğrudan planla.") +
         "\n\nKapsamı, bağımlılıkları, riskleri ve ölçülebilir kabul ölçütlerini çıkar.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt
+      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal
     ),
     runAgent(
       "Coder",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği doğrudan çöz.") +
         "\n\nPlanner ile paralel çalışıyorsun. Bu nedenle kullanıcı isteğinden ve ULTRON komutundan hareketle bağımsız bir teknik çözüm taslağı oluştur. Varsayımlarını açıkça belirt; Planner çıktısı varmış gibi davranma.",
-      reasoning, attachments, onEvent, 2, planningDeadlineAt
+      reasoning, attachments, onEvent, 2, planningDeadlineAt, signal
     )
   ]);
 
@@ -812,16 +824,16 @@ export async function runRoom(
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "İsteği denetle.") +
       "\n\nPLANNER:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt),
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal),
     runAgent("Tester",
       base + "\n\nULTRON KOMUTU:\n" + (ultron.output || "Test senaryoları çıkar.") +
       "\n\nKABUL ÖLÇÜTLERİ:\n" + (planner.output || planner.error || "Yok.") +
       "\n\nCODER:\n" + (coder.output || coder.error || "Yok."),
-      reasoning, attachments, onEvent, 2, reviewDeadlineAt)
+      reasoning, attachments, onEvent, 2, reviewDeadlineAt, signal)
   ]);
 
   const runs = [ultron, planner, coder, reviewer, tester];
-  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, finalDeadlineAt);
+  const final = await synthesizeAnswer(message, runs, reasoning, onEvent, finalDeadlineAt, signal);
   const successful = runs.filter((run) => run.status === "completed").length;
   return {
     reply: final.reply,
