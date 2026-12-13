@@ -941,6 +941,8 @@ export async function runProviderBootstrap() {
   return Promise.all(enabled.map(async (provider) => {
     const started = Date.now();
     const candidate = { provider, key: configuredKey(provider) };
+    const coolingFallback = (providerCooldowns.get(provider.id) || 0) > Date.now();
+    const timeoutCapMs = providerTimeoutCapMs(provider.id, "low", false, coolingFallback);
     try {
       const result = await requestModel(
         candidate,
@@ -950,7 +952,7 @@ export async function runProviderBootstrap() {
         "low",
         [],
         undefined,
-        12_000
+        timeoutCapMs
       );
       providerCooldowns.delete(provider.id);
       return { id: provider.id, label: provider.label, status: "online" as const, model: result.model, durationMs: Date.now() - started, costClass: provider.costClass };
