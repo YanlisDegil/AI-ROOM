@@ -29,6 +29,10 @@ export async function GET() {
 
     return Response.json({
       environment: process.env.VERCEL_ENV || "unknown",
+      build: {
+        commit: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) || "local",
+        ref: process.env.VERCEL_GIT_COMMIT_REF || "unknown"
+      },
       providers: getProviderInventory(),
       memory: {
         configured: supabaseUrl && publishable && databaseReady,
