@@ -20,13 +20,13 @@ function getProviderKey(provider: "gemini" | "openrouter") {
 function cleanHistory(value: unknown): HistoryItem[] {
   if (!Array.isArray(value)) return [];
   return value
+    .slice(-10)
     .filter((item): item is HistoryItem =>
       item !== null &&
       typeof item === "object" &&
       ((item as HistoryItem).role === "user" || (item as HistoryItem).role === "assistant") &&
       typeof (item as HistoryItem).text === "string"
     )
-    .slice(-10)
     .map((item) => ({ role: item.role, text: item.text.slice(0, 2000) }));
 }
 
