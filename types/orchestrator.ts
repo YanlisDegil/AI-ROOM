@@ -1,0 +1,22 @@
+/**
+ * Shared task types for the AI ROOM orchestrator.
+ * Keep these values aligned with docs/orchestrator-status-lifecycle.md.
+ */
+export const AGENT_TASK_STATUSES = [
+  "pending",
+  "in_progress",
+  "blocked",
+  "completed",
+] as const;
+
+export type AgentTaskStatus = (typeof AGENT_TASK_STATUSES)[number];
+
+export interface AgentTask {
+  taskId: string;
+  goal: string;
+  context: Record<string, unknown>;
+  input: unknown;
+  status: AgentTaskStatus;
+  output: unknown | null;
+  issues: string[];
+}
