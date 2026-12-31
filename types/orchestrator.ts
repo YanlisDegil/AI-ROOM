@@ -11,6 +11,14 @@ export const AGENT_TASK_STATUSES = [
 
 export type AgentTaskStatus = (typeof AGENT_TASK_STATUSES)[number];
 
+/**
+ * Creates a unique ID for a task in the current runtime.
+ * Uses the built-in Web Crypto API; no external package or API key is needed.
+ */
+export function createAgentTaskId(): string {
+  return `task_${globalThis.crypto.randomUUID()}`;
+}
+
 export interface AgentTask {
   taskId: string;
   goal: string;
