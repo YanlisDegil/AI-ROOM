@@ -28,3 +28,22 @@ export interface AgentTask {
   output: unknown | null;
   issues: string[];
 }
+
+/**
+ * Creates a new task in the initial pending state.
+ */
+export function createAgentTask(
+  goal: string,
+  input: unknown,
+  context: Record<string, unknown> = {},
+): AgentTask {
+  return {
+    taskId: createAgentTaskId(),
+    goal,
+    context,
+    input,
+    status: "pending",
+    output: null,
+    issues: [],
+  };
+}
